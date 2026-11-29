@@ -1,4 +1,4 @@
-v2.1.3B   - (TBA)
+v2.1.5B   - (TBA)
           - PATCH: IOCMON now notices when the USB drive becomes read-only, which could happen after
             experiencing drive or filesystem errors, or even a firmware update. Before, it kept trying to
             write to the drive and filled the log with errors. Now it logs one error naming the drive and how
@@ -25,6 +25,22 @@ v2.1.3B   - (TBA)
             it from Technitium's web console under Apps → App Store). IOCMON reads the query log through
             Technitium's API and checks every lookup against its threat feeds. An optional backup server is
             read every cycle alongside the primary. @ryosuke @GiaMisu 
+          - PATCH: Modes of Operation section was added to the Configuration Menu, allowing you to choose
+            between Quiet, Balanced or Analyst modes. Quiet emails only serious alerts, sends a daily summary
+            and, with Skynet, blocks high-confidence threats. Balanced is the recommended middle ground, and
+            Analyst turns everything on. IOCMON shows what a mode will change and asks first. Existing installs
+            show as "Custom" and stay unchanged until you pick a mode. @jksmurf
+          - PATCH: An optional Daily Summary Email available under 10.1.7, at a time you choose, lists findings,
+            what to do about them, and the monitor and feed status. Quiet days send no email unless you ask for
+            one. Urgent findings are still emailed right away. @jksmurf
+          - PATCH: The "Exception" switch is now an "Allowed" switch, with choices between 1 day, 7 days or
+            Always. Timed allowances count down and end on their own, and Always can be undone at any time.
+            @jksmurf
+          - PATCH: A new Skynet Recently Blocked List view has been added under menu key "(M)ore", then
+            "(S)kynet Recents". With the Skynet import on, IOCMON lists the addresses Skynet blocked your
+            devices from reaching, with info about the device, site and feed. Allowing a blocked site lets it
+            through Skynet at once, and the block returns when the allowance ends. The list is also on the web
+            UI right above the Exceptions. @jksmurf
 
 v2.1.0    - (November 22, 2026)
           - PATCH: Implemented checks for Kairos/Astraea authenticity to prevent forks and clones using the
