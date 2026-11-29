@@ -1,5 +1,5 @@
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
-<!-- IOCMON-WebUI v1.6.9 -->
+<!-- IOCMON-WebUI v1.7.0 -->
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head>
 <meta http-equiv="X-UA-Compatible" content="IE=Edge"/>
@@ -152,11 +152,12 @@
 #ioc .excitem .excip { flex: 0 0 140px; }
 #ioc .excitem .excnote { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--dim); }
 #ioc .modal { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; z-index: 9999; }
-#ioc .modal .mbox { background: var(--panel); border-left: 4px solid var(--cyan); padding: 14px 16px; width: 460px; max-width: 90%; overflow-wrap: anywhere; }
+#ioc .modal .mbox { background: var(--panel); border-left: 4px solid var(--cyan); padding: 14px 16px; width: min-content; min-width: min(460px, calc(90vw - 36px)); max-width: calc(90vw - 36px); overflow-wrap: anywhere; }
 #ioc .modal .mt { font-weight: 600; margin-bottom: 8px; }
 #ioc .modal .mwarn { color: var(--red); margin-top: 8px; }
 #ioc .modal .mbtns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 #ioc .modal .mbtns .btn { flex: none; min-width: 90px; }
+@media (max-width: 640px) { #ioc .modal .mbtns { flex-wrap: wrap; } }
 #ioc .btn.tvbtn { flex: 1.3; background: linear-gradient(100deg, #0f4a55, #173a44); border-bottom-color: var(--cyan); color: #bff6ff !important; font-weight: 600; }
 #ioc .btn.tvbtn:hover { background: linear-gradient(100deg, #146271, #1d4955); }
 #ioc .tv { position: relative; }
@@ -257,7 +258,7 @@
 @media (max-width: 700px) { #ioc .tiles { grid-template-columns: 1fr 1fr; } #ioc .grid { grid-template-columns: 1fr; } }
 </style>
 <script type="text/javascript">
-var pagever = "1.6.9", datapath = "/ext/iocmon/", lastts = "", lastchange = 0, routerage = null, lastlogkey = "";
+var pagever = "1.7.0", datapath = "/ext/iocmon/", lastts = "", lastchange = 0, routerage = null, lastlogkey = "";
 var logs = { ioc: [], dropbear: [], hash: [], reputation: [] }, curlog = "ioc", curpage = 0, pagesize = 10;
 var job = { id: "", state: "" }, waiting = null, jobchain = false, jobstale = false, updateinfo = null, acktimer = null, updatelatest = "";
 var exc = {}, excpend = {}, askdone = null, curexc = "dns", excclock = 0, blocked = [];
@@ -2182,10 +2183,10 @@ function initial() {
 <div id="footer"></div>
 </body>
 </html>
-<!-- Signed: 2026-11-29 18:54:45 UTC (v1.6.9) -->
+<!-- Signed: 2026-11-29 21:04:15 UTC (v1.7.0) -->
 <!--
 #-----BEGIN SIGNATURE-----
-#MEYCIQCB39pHthP8+ysFt+n0EfZoqbEcDhO4vEOOxLusyMz9lAIhAKRc93sJTSvz
-#idKkcQkfFRNBaMFB/CwYZezUzbvPY1jF
+#MEUCIBJR1YKT4QdkeCnvbg4e+hgdJxcQTFIifQ9+5A7s0DIOAiEAzGTZKtdNDRXb
+#GfeW3B628eR+y/jpK7hDwaceAXgmz74=
 #-----END SIGNATURE-----
 -->
