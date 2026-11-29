@@ -1,4 +1,4 @@
-v2.1.5B   - (TBA)
+v2.1.6B   - (TBA)
           - PATCH: IOCMON now notices when the USB drive becomes read-only, which could happen after
             experiencing drive or filesystem errors, or even a firmware update. Before, it kept trying to
             write to the drive and filled the log with errors. Now it logs one error naming the drive and how
@@ -41,6 +41,7 @@ v2.1.5B   - (TBA)
             devices from reaching, with info about the device, site and feed. Allowing a blocked site lets it
             through Skynet at once, and the block returns when the allowance ends. The list is also on the web
             UI right above the Exceptions. @jksmurf
+          - PATCH: Minor display bugs in the terminal and web UI fixed.
 
 v2.1.0    - (November 22, 2026)
           - PATCH: Implemented checks for Kairos/Astraea authenticity to prevent forks and clones using the
