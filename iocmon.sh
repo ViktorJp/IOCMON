@@ -1,9 +1,9 @@
 #!/bin/sh
 # ============================================================================================================================
 # iocmon.sh - Asus-Merlin Firmware Security-Intelligence Monitor
-# Version: 2.1.3
+# Version: 2.1.5
 # Sibling to BACKUPMON, STUNMON, TAILMON, VPNMON-R3, RTRMON, KILLMON, ECLIPSEMON, WXMON and PWRMON
-# Last Updated: 2026-Nov-27
+# Last Updated: 2026-Nov-29
 # ============================================================================================================================
 #
 # Description:
@@ -30,6 +30,11 @@
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/*.raw                       : per-source raw downloads (urlhaus.raw = abuse.ch CSV export, urlhaus_payloads.raw = payload JSON, netapi_ips.raw/netapi_domains.raw = NetAPI lists)
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/meta/                       : per-source conditional-GET timestamp markers
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/meta/skynet_import.hash     : last-imported Skynet IP list hash, so an unchanged list skips the re-push
+#   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/skynet_import.txt           : the IP list IOCMON last imported into Skynet, to tell its blocks from Skynet's own
+#   /tmp/mnt/<extdrivelabel>/iocmon.d/state/skynet_blocked.log          : Skynet's outbound blocks of addresses on IOCMON's list (+ skyblock_offset/_anchor)
+#   /jffs/addons/iocmon.d/allowances                                    : timed (1 or 7 day) Allowed entries, "list|expires|added|value"
+#   /jffs/addons/iocmon.d/skynet_allowed                                : addresses IOCMON put on Skynet's whitelist for an Allowed entry
+#   /jffs/addons/iocmon.d/summary_last                                  : date the daily summary email was last sent
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/state/seen_alerts.db              : "kind|indicator<TAB>epoch" alert dedup records
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/state/dns_offset                  : byte offset and last-line length for checkdns (+ dns_anchor, that last line)
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/state/agh_cursor                  : newest AdGuard Home query-log entry already checked (AdGuard Home DNS source)
@@ -81,6 +86,8 @@
 #   iocmon.sh -email                                                    : send a test email to confirm AMTM notifications are configured
 #   iocmon.sh -updatefeeds                                              : cron-callable one-shot IoC feed refresh
 #   iocmon.sh -fsintegrity                                              : cron-callable one-shot filesystem-integrity + cron-baseline check
+#   iocmon.sh -summary                                                  : cron-callable daily summary email (sent once a day at its set time)
+#   iocmon.sh -skynetsync                                               : re-import IOCMON's list into Skynet now (after "Allowed: Always" is undone)
 #   iocmon.sh -webmount                                                 : services-start boot hook that rebuilds the web interface tab
 #   iocmon.sh -webaction <name>                                         : service-event hook that runs a web interface button's job
 #   iocmon.sh -tvsample                                                 : Threat View sampler, started by the page and stopped when it closes
@@ -91,8 +98,10 @@
 #   (a) acknowledge the persistent red alert banner                            currently loaded feed indicator
 #   (d)/(o)/(h)/(u) switch the "Recent..." panel to Dropbear/IoC Detections/Hash-Check/Reputation
 #   (r) clear whichever log the "Recent..." panel is currently showing (confirmation required)
-#   (z) add a numbered "dns" entry's base domain (IoC Detections panel only) to the DNS Exceptions list
+#   (z) mark a numbered "dns" entry's base domain (IoC Detections panel only) Allowed for 1 day, 7 days or always
 #   (n) show a last-7-days, date-sorted OTX AlienVault Threat Report (IoC Detections panel only)
+#   (m) show or hide the IoC Detections panel's extra hotkeys, (n) and (s)
+#   (s) open the Recently Blocked by IOCMON's Lists screen (Skynet; IoC Detections panel only)
 #   (p) pause/resume the countdown timer without triggering a rescan
 #   (e) exit the SCREEN window (detach), leaving IOCMON running in the background
 #
@@ -124,7 +133,7 @@ doScriptUpdateFromAMTM=true
 
 # -------------------------------------------------------------------------------------------------------------------------
 # Static Variables - please do not change
-version="2.1.3"
+version="2.1.5"
 apppath="/jffs/scripts/iocmon.sh"  # this script's own deployed path
 addonsdir="/jffs/addons/iocmon.d"  # JFFS-side control/config directory
 config="/jffs/addons/iocmon.d/iocmon.cfg"  # persisted key=value config file
@@ -148,7 +157,7 @@ seenalertsramfile="/tmp/iocmon_seen_alerts.db"  # alert dedup records kept in RA
 skynetimportlimit=900  # seconds a Skynet import may run before IOCMON stops it
 skynetremovelimit=180  # seconds one Skynet rule removal may run before IOCMON stops it
 feedslockwarnmins=60  # minutes after which a skipped refresh logs the running one as possibly stuck
-webuiversion="1.6.8"  # web interface page version this script expects
+webuiversion="1.6.9"  # web interface page version this script expects
 webuirecentdays=14  # days of each log published for the page's normal view
 webuirecentrows=2000  # most rows of each log published for the normal view
 webuifullrows=20000  # most rows loaded by Full History
@@ -297,6 +306,7 @@ ipexceptions=""                 # space-separated single IPs or CIDR ranges neve
 ipexceptionnotes=""             # newline-separated "<entry>|<note>" lines, a short note per ipexceptions entry
 enableskynetimport=0            # push current IPv4 feed indicators into Skynet Firewall's own ban list, tagged IOCMON - see syncskynetimport()
 skynetimportqfeeds=0            # also include Q-Feeds' much larger, lower-confidence OSINT IP list in that Skynet import
+skynetimportscope="all"         # lists sent to Skynet: all = every IOCMON IP list, high = only Feodo, Spamhaus, ThreatFox and URLhaus
 enablefwlogwatch=0              # requires an iptables LOG rule; setup menu can add it
 enableauthwatch=1               # dropbear/httpd brute-force detection, no feed dependency
 authfailthreshold=5             # same-source-IP login failures within ONE check tick to trigger a burst alert
@@ -327,6 +337,16 @@ alertbanneratbottom=0           # 0 = SECURITY ALERT banner at top of screen (de
 alertlevel=""                   # "all" = banner/email for every alert, "critical" = only Critical ones; blank = migrate from alertfeedonly
 alertfeedonly=0                 # legacy key from before alertlevel, read once by migratealertlevel and no longer saved
 dnsescalatescore=75             # a DNS feed match becomes Critical when AbuseIPDB scores its reply IP at or above this (1-100)
+alertemaildelivery="now"        # now = alert emails right away, summary = the daily summary only (urgent kinds still right away)
+dailysummary=0                  # 1 = email a daily summary of the last 24 hours' detections
+summaryallclear=0               # 1 = also send the daily summary on days with nothing found
+summaryhrs=8                    # hour of day the daily summary is sent
+summarymin=0                    # minute of hour the daily summary is sent
+amtmemailconf="/jffs/addons/amtm/mail/email.conf"  # AMTM's email settings, present once AMTM email is set up
+summarylastfile="$addonsdir/summary_last"  # date the daily summary was last sent, or "<date>-failed tries epoch"
+summarylock="/tmp/iocmon_summary.lock"  # held while a daily summary is built and sent, so cron and the main loop never both send
+allowfile="$addonsdir/allowances"  # "list|expires epoch|added date|value" per timed (1 or 7 day) Allowed entry
+skynetallowfile="$addonsdir/skynet_allowed"  # addresses IOCMON put on Skynet's whitelist for an Allowed entry ("ip" or "ip|pending")
 dnssharedhosts="github.com githubusercontent.com microsoft.com windows.net live.com office.com amazonaws.com cloudfront.net googleapis.com googleusercontent.com gstatic.com apple.com icloud.com steamcommunity.com steampowered.com roblox.com discord.com discordapp.com dropbox.com dropboxusercontent.com akamaized.net in-addr.arpa ip6.arpa google.com youtube.com googlevideo.com ytimg.com youtu.be ggpht.com"  # shared-hosting domains (and subdomains) whose DNS feed matches are logged as Info
 dnssharedhostsrev=1             # 2 once migratesharedhosts has added the Google/YouTube domains to an older list
 ratelimit=0                     # max emails/hour, 0 = unlimited
@@ -1278,6 +1298,8 @@ progressbaroverride()
           [Rr]!) clearcurrentlognow;;
           [Zz]) addtodnsexception;;
           [Nn]) if [ "$alertviewmode" = "ioc" ]; then votxreport quick; fi; renderdashboard;;
+          [Mm]) if [ "$alertviewmode" = "ioc" ]; then iocmoreshown=$((1 - iocmoreshown)); fi; renderdashboard;;
+          [Ss]) if [ "$alertviewmode" = "ioc" ]; then vskynetblocked dash; fi; renderdashboard;;
           [Tt]) testdetection;;
           [Aa]) acknowledgealert;;
           [Ll]) vlogs;;
@@ -1621,6 +1643,7 @@ saveconfig()
     printf "ipexceptionnotes='%s'\n" "$(printf '%s' "$ipexceptionnotes" | sed "s/'/'\\\\''/g")"
     echo 'enableskynetimport='$enableskynetimport
     echo 'skynetimportqfeeds='$skynetimportqfeeds
+    echo 'skynetimportscope="'"$skynetimportscope"'"'
     echo 'enablefwlogwatch='$enablefwlogwatch
     echo 'enableauthwatch='$enableauthwatch
     echo 'authfailthreshold='$authfailthreshold
@@ -1650,6 +1673,11 @@ saveconfig()
     echo 'alertbanneratbottom='$alertbanneratbottom
     echo 'alertlevel="'"$alertlevel"'"'
     echo 'dnsescalatescore='$dnsescalatescore
+    echo 'alertemaildelivery="'"$alertemaildelivery"'"'
+    echo 'dailysummary='$dailysummary
+    echo 'summaryallclear='$summaryallclear
+    echo 'summaryhrs='$summaryhrs
+    echo 'summarymin='$summarymin
     echo 'dnssharedhosts="'"$dnssharedhosts"'"'
     echo 'dnssharedhostsrev='$dnssharedhostsrev
     echo 'ratelimit='$ratelimit
@@ -2051,11 +2079,9 @@ initialsetup()
   saveconfig
 
   if [ "$setupall" -eq 1 ]; then
-    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: IOCMON initial config created with all detection features enabled." >> "$logfile"
     setupdnswatch
-  else
-    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: IOCMON initial config created with defaults." >> "$logfile"
   fi
+  echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: IOCMON initial config created in $(modename "$setupmode")." >> "$logfile"
 
   setupapikeyinfo
   setupwebui 5
@@ -2079,27 +2105,26 @@ setupbanner()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# setupprofile asks for the default settings or all functionality, returning 0 and switching the extra features on for the latter
+# setupprofile asks for a Mode of Operation, shows and applies its settings, and returns 0 when that mode turned DNS watch on
 
 setupprofile()
 {
-  local answer
-  setupbanner "3. IOCMON Detection Settings" \
-    "Choose how much IOCMON watches and alerts on from the start. Any of these can be changed later under Configuration Menu ${advsettingsmenunum}." \
-    "" \
-    "${CGreen}1${CClear} = Default settings (recommended): only Critical alerts raise the banner and an email, and the detections most likely to" \
-    "    cause noise stay off." \
-    "${CGreen}2${CClear} = Enable all: every alert raises the banner and an email, and DNS watch, the DNS tunneling heuristic, permission-change watch and" \
-    "    quarantine of files matching a malware hash are switched on. DNS watch turns on dnsmasq query logging and restarts dnsmasq."
-  echo -e "Would you like to proceed with the default settings (recommended), or enable all possible functionality now?"
-  read -p "Please select? (1-2, Enter=1): " answer
-  [ "$answer" = "2" ] || return 1
-  alertlevel="all"
-  enablednswatch=1
-  enablednstunnel=1
-  enablepermwatch=1
-  enablequarantine=1
-  return 0
+  local answer m chg="/tmp/iocmon_modechg.$$" same="/tmp/iocmon_modesame.$$"
+  setupbanner "3. IOCMON Mode of Operation"     "Choose how IOCMON works for you. You can change the mode at any time from the top of the IOCMON Configuration Menu."     ""     "${CGreen}Q${CClear} = Quiet: IOCMON watches quietly and sends you one summary email on days something was found. Only a few urgent findings,"     "    such as a file matching known malware, email you straight away. If Skynet is installed, its most reliable threat lists are blocked."     "${CGreen}B${CClear} = Balanced (recommended): an email right away for Critical alerts only; everything else stays in IOCMON's logs."     "${CGreen}S${CClear} = Security Analyst: every detection on, with the banner and an email for every alert. Expect more alerts to review."
+  echo -e "Which Mode of Operation would you like?"
+  read -p "Please select? (Q/B/S, Enter=B): " answer
+  case "$answer" in [Qq]) m="quiet" ;; [Ss]) m="analyst" ;; *) m="balanced" ;; esac
+  modechanges "$m" "$chg" "$same"
+  echo ""
+  echo -e "${CGreen}$(modename "$m")${CClear} selected."
+  echo ""
+  modeshowlist "$m" "$chg" "$same"
+  modeapply "$m" "$chg"
+  rm -f "$chg" "$same"
+  echo ""; read -rsp $'Press any key to continue...
+' -n1 key
+  setupmode="$m"
+  [ "$enablednswatch" = "1" ]
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -2139,6 +2164,7 @@ setupwebui()
   setupbanner "$1. IOCMON Web Interface" \
     "The web interface adds an IOCMON tab under the Addons menu of the router's web interface, showing the same status, feeds and logs as" \
     "this script, with buttons for common actions. It needs a web interface login to view, and publishes no API keys, passwords or settings."
+  [ "$setupmode" = "quiet" ] && echo -e "Quiet Mode's Allowed switch (to let a trusted site through) is on this web page, so answering ${CGreen}y${CClear} is recommended." && echo ""
   echo -e "Would you like to enable the IOCMON Web Interface?"
   if ! promptyn "[y/n]: "; then
     echo ""
@@ -2149,6 +2175,225 @@ setupwebui()
     echo -e "You can try again later under Configuration Menu ${advsettingsmenunum}.6, item 9."
   fi
   sleep 3
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modewant $1=quiet|balanced|analyst prints the "setting value" lines that Mode of Operation sets
+
+modewant()
+{
+  case "$1" in
+    quiet)
+      printf '%s\n' "alertlevel critical" "alertemaildelivery summary" "dailysummary 1" "enablednswatch 0" "enablednstunnel 0" "enablepermwatch 0" "enablequarantine 0"
+      skynetinstalled && printf '%s\n' "enableskynetimport 1" "skynetimportscope high" "skynetimportqfeeds 0" ;;
+    balanced) printf '%s\n' "alertlevel critical" "alertemaildelivery now" "enablednswatch 0" "enablednstunnel 0" "enablepermwatch 1" "enablequarantine 1" ;;
+    analyst) printf '%s\n' "alertlevel all" "alertemaildelivery now" "enablednswatch 1" "enablednstunnel 1" "enablepermwatch 1" "enablequarantine 1" ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modecurrent prints the Mode of Operation the current settings match: quiet, balanced, analyst, or custom
+
+modecurrent()
+{
+  local m k v cur ok
+  for m in quiet balanced analyst; do
+    ok=1
+    while read -r k v; do
+      [ -z "$k" ] && continue
+      eval "cur=\"\$$k\""
+      [ "$cur" = "$v" ] || { ok=0; break; }
+    done <<EOF
+$(modewant "$m")
+EOF
+    [ "$ok" -eq 1 ] && { echo "$m"; return; }
+  done
+  echo "custom"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modename $1=quiet|balanced|analyst|custom prints the mode's display name
+
+modename()
+{
+  case "$1" in
+    quiet) echo "Quiet Mode" ;;
+    balanced) echo "Balanced Mode" ;;
+    analyst) echo "Security Analyst Mode" ;;
+    *) echo "Custom" ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modesettingtext $1=setting prints the plain-words name a mode's change list uses for it
+
+modesettingtext()
+{
+  case "$1" in
+    alertlevel) echo "Alert level for the banner and email" ;;
+    alertemaildelivery) echo "Alert emails" ;;
+    dailysummary) echo "Daily summary email" ;;
+    enablednswatch) echo "DNS watch" ;;
+    enablednstunnel) echo "DNS tunneling heuristic" ;;
+    enablepermwatch) echo "Permission-change watch" ;;
+    enablequarantine) echo "Quarantine files matching a known-malware hash" ;;
+    enableskynetimport) echo "Block IOCMON's listed addresses through Skynet" ;;
+    skynetimportscope) echo "Lists sent to Skynet" ;;
+    skynetimportqfeeds) echo "Also send Q-Feeds' list to Skynet" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modevaluetext $1=setting $2=value prints that value in plain words
+
+modevaluetext()
+{
+  case "$1:$2" in
+    alertlevel:critical) echo "Critical Only" ;;
+    alertlevel:*) echo "All Alerts" ;;
+    alertemaildelivery:summary) echo "Daily summary (urgent ones right away)" ;;
+    alertemaildelivery:*) echo "Right away" ;;
+    skynetimportscope:high) echo "High-confidence lists only" ;;
+    skynetimportscope:*) echo "All IOCMON lists" ;;
+    *:1) echo "On" ;;
+    *) echo "Off" ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modeabout $1=quiet|balanced|analyst prints the mode's description lines for its screen
+
+modeabout()
+{
+  case "$1" in
+    quiet)
+      echo -e "${InvGreen} ${CClear} IOCMON watches quietly. Instead of an email for each alert, you get one daily summary on days something was found: what matched,${CClear}"
+      echo -e "${InvGreen} ${CClear} which threat list flagged it, which device was involved and what to do. A few urgent findings (a file matching known malware, a failed${CClear}"
+      echo -e "${InvGreen} ${CClear} IOCMON signature check, a new SSH key or startup script) still email you right away. With Skynet installed, the most reliable threat${CClear}"
+      echo -e "${InvGreen} ${CClear} lists are blocked through it.${CClear}" ;;
+    balanced)
+      echo -e "${InvGreen} ${CClear} An email right away for Critical alerts only; Warning and Info alerts stay in IOCMON's logs. Permission-change watch and quarantine of${CClear}"
+      echo -e "${InvGreen} ${CClear} files matching a known-malware hash are on. DNS watch and the DNS tunneling heuristic stay off, as they raise the most false alarms.${CClear}" ;;
+    analyst)
+      echo -e "${InvGreen} ${CClear} Every detection is on, and every alert raises the banner and sends an email: DNS watch (which turns on the router's dnsmasq query${CClear}"
+      echo -e "${InvGreen} ${CClear} logging), the DNS tunneling heuristic, permission-change watch and quarantine. Expect more alerts to review, some of them harmless.${CClear}" ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modechanges $1=mode $2=changes file $3=unchanged file writes "setting current new" lines and the names of settings already set
+
+modechanges()
+{
+  local k v cur
+  : > "$2"; : > "$3"
+  while read -r k v; do
+    [ -z "$k" ] && continue
+    eval "cur=\"\$$k\""
+    if [ "$cur" = "$v" ]; then echo "$k" >> "$3"; else echo "$k $cur $v" >> "$2"; fi
+  done <<EOF
+$(modewant "$1")
+EOF
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modeshowlist $1=mode $2=changes file $3=unchanged file prints what the mode changes and what it leaves as it is
+
+modeshowlist()
+{
+  local k cur new note
+  if [ -s "$2" ]; then
+    echo -e "This mode changes these settings:"
+    while read -r k cur new; do
+      note=""
+      if [ "$k" = "enablednswatch" ] && [ "$new" = "1" ] && ! dnsusesagh && ! dnsusesph && ! dnsusestd && ! dnsquerylogenabled; then note=" (turns on the router's dnsmasq query logging and restarts dnsmasq)"; fi
+      if [ "$k" = "enablednswatch" ] && [ "$new" = "0" ] && dnsquerylogenabled; then note=" (turns IOCMON's dnsmasq query logging back off and restarts dnsmasq)"; fi
+      [ "$k" = "enableskynetimport" ] && [ "$new" = "1" ] && note=" (Skynet gets IOCMON's lists at the next feed refresh)"
+      echo -e "  ${CGreen}*${CClear} $(modesettingtext "$k"): ${CYellow}$(modevaluetext "$k" "$cur")${CClear} -> ${CGreen}$(modevaluetext "$k" "$new")${CClear}$note"
+    done < "$2"
+  fi
+  if [ -s "$3" ]; then
+    [ -s "$2" ] && echo ""
+    echo -e "Already set the way this mode wants (unchanged):"
+    while read -r k; do
+      eval "cur=\"\$$k\""
+      echo -e "  ${CDkGray}* $(modesettingtext "$k"): $(modevaluetext "$k" "$cur")${CClear}"
+    done < "$3"
+  fi
+  if [ "$1" = "quiet" ]; then
+    echo ""
+    if ! skynetinstalled; then echo -e "${CYellow}Skynet isn't installed, so Quiet Mode can watch and alert but can't block anything. Install Skynet from AMTM to have threats blocked.${CClear}"; fi
+    if [ "$enablealertemail" != "1" ] || [ ! -s "$amtmemailconf" ]; then echo -e "${CYellow}AMTM email isn't set up (or IOCMON's alert email is off), so the daily summary can't be sent until it is.${CClear}"; fi
+  fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modeapply $1=mode $2=changes file sets each listed setting and logs it, without saving
+
+modeapply()
+{
+  local k cur new
+  while read -r k cur new; do
+    [ -z "$k" ] && continue
+    eval "$k=\"\$new\""
+    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: Mode of Operation ($(modename "$1")): $(modesettingtext "$k") changed from $(modevaluetext "$k" "$cur") to $(modevaluetext "$k" "$new")." >> "$logfile"
+  done < "$2"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modednswatch $1=0|1 turns dnsmasq query logging on or off after a mode changed DNS watch, as 10.2 item 1 does
+
+modednswatch()
+{
+  if [ "$1" = "1" ]; then
+    if dnsusesph || dnsusestd || dnsusesagh; then
+      echo -e "DNS watch reads $(if dnsusesph; then echo Pi-hole; elif dnsusestd; then echo Technitium; else echo 'AdGuard Home'; fi) rather than dnsmasq's query log; check its settings under Configuration Menu ${advsettingsmenunum}.2."
+    elif dnsquerylogactiveinetc; then
+      echo -e "${CGreen}log-queries is already active in /etc/dnsmasq.conf (likely set by another script) - nothing added, no restart needed.${CClear}"
+    elif ! dnsquerylogenabled; then
+      enablednsquerylogging
+    fi
+  else
+    dnsquerylogenabled && disablednsquerylogging
+  fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# vmodeselect $1=quiet|balanced|analyst shows what the mode would change, asks, then applies and saves it
+
+vmodeselect()
+{
+  local m="$1" chg="/tmp/iocmon_modechg.$$" same="/tmp/iocmon_modesame.$$" dnsfrom dnsto
+  clear
+  echo -en "${InvGreen} ${InvDkGray}${CWhite} "; padright "Mode of Operation - $(modename "$m")" 136; echo -e "${CClear}"
+  echo -e "${InvGreen} ${CClear}"
+  modeabout "$m"
+  echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
+  echo ""
+  modechanges "$m" "$chg" "$same"
+  modeshowlist "$m" "$chg" "$same"
+  echo ""
+  if [ ! -s "$chg" ]; then
+    echo -e "${CGreen}IOCMON is already in $(modename "$m") - nothing to change.${CClear}"
+    rm -f "$chg" "$same"
+    echo ""; read -rsp $'Press any key to continue...\n' -n1 key
+    return
+  fi
+  if ! promptyn "Apply these changes? [y/n]: "; then
+    echo ""; echo ""; echo -e "No changes made."
+    rm -f "$chg" "$same"; sleep 2
+    return
+  fi
+  echo ""; echo ""
+  dnsfrom="$enablednswatch"
+  modeapply "$m" "$chg"
+  dnsto="$enablednswatch"
+  saveconfig
+  [ "$dnsfrom" != "$dnsto" ] && modednswatch "$dnsto"
+  echo -e "${CGreen}$(modename "$m") applied: $(wc -l < "$chg" | tr -d ' ') setting(s) changed.${CClear}"
+  rm -f "$chg" "$same"
+  echo ""; read -rsp $'Press any key to continue...\n' -n1 key
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -2165,6 +2410,14 @@ vsetup()
     echo -e "${InvGreen} ${CClear} Please choose from the various options below, which allow you to configure IOCMON's storage, feed sources, and detection settings, or${CClear}"
     echo -e "${InvGreen} ${CClear} perform maintenance actions.${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+    curmode="$(modecurrent)"
+    if [ "$curmode" = "custom" ]; then modehead="[Choose your Mode of Operation]   Current: Custom (settings changed by hand)"; else modehead="[Choose your Mode of Operation]"; fi
+    echo -en "${InvGreen} ${CClear}${InvDkGray}${CWhite} "; padright "$modehead" 135; echo -e "${CClear}"
+    echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
+    menurow "( Q)" "Quiet Mode - a daily summary of what was found, urgent findings emailed at once" "$(booleantoyesno "$( [ "$curmode" = quiet ] && echo 1 || echo 0)")" 100
+    menurow "( B)" "Balanced Mode - Critical alerts emailed right away, everything else kept in the logs" "$(booleantoyesno "$( [ "$curmode" = balanced ] && echo 1 || echo 0)")" 100
+    menurow "( S)" "Security Analyst Mode - every detection on, banner and email for every alert" "$(booleantoyesno "$( [ "$curmode" = analyst ] && echo 1 || echo 0)")" 100
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear}${InvDkGray}${CWhite} [IOCMON Operations]                                                                                                                     ${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
@@ -2187,8 +2440,11 @@ vsetup()
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo ""
-    read -p "Please select? (1-11, e=Exit): " selsetup
+    read -p "Please select? (Q/B/S, 1-11, e=Exit): " selsetup
     case "$selsetup" in
+      [Qq]) vmodeselect quiet ;;
+      [Bb]) vmodeselect balanced ;;
+      [Ss]) vmodeselect analyst ;;
       1) selectextdrive ;;
       2) vfeedsources ;;
       3) forcefeeds ;;
@@ -2274,7 +2530,7 @@ validdomainentry()
 veditlist()
 {
   local varname="$1" title="$2" hint="${3:-absolute path}" desc1="$4" desc2="$5" list count entry idx sel newval delnum newlist overlapmsg
-  local note newnote entrywidth badge
+  local note newnote entrywidth badge delentry=""
 
   excmergedisk
   while true; do
@@ -2362,11 +2618,17 @@ veditlist()
           newlist=""
           for entry in "$@"; do
             idx=$((idx+1))
-            [ "$idx" -eq "$delnum" ] && continue
+            [ "$idx" -eq "$delnum" ] && { delentry="$entry"; continue; }
             newlist="${newlist:+$newlist }$entry"
           done
           eval "$varname=\"\$newlist\""
           saveconfig
+          if [ "$varname" = "ipexceptions" ] && skynetallowhas "$delentry"; then
+            skynetunallow "$delentry"
+            ( sh "$apppath" -skynetsync >/dev/null 2>&1 & )
+            echo -e "${CGreen}$delentry was let through Skynet for an Allowed entry; Skynet is re-importing IOCMON's list, so it is blocked again within about 2 minutes.${CClear}"
+            sleep 3
+          fi
         fi
         ;;
       [Ee]) break ;;
@@ -2849,7 +3111,7 @@ vadvancedalerting()
     echo -e "${InvGreen} ${CClear} cron, firewall and NVRAM setting changes), ${CYellow}Warning${CClear} (DNS feed matches, firmware-rewritten WAN DNS values) and ${CDkGray}Info${CClear} (DNS tunneling${CClear}"
     echo -e "${InvGreen} ${CClear} hints and DNS matches on shared-hosting domains). With the Critical Only level, only Critical alerts raise the banner and send email;${CClear}"
     echo -e "${InvGreen} ${CClear} the others are still logged. A DNS match becomes Critical when ThreatFox lists it as botnet C2, or AbuseIPDB scores its IP at or${CClear}"
-    echo -e "${InvGreen} ${CClear} above item 5.${CClear}"
+    echo -e "${InvGreen} ${CClear} above item 5. Items 6-9 choose between an email right away and one daily summary email; the Mode of Operation sets them for you.${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(1)${CClear} : "; padright "Send an AMTM email whenever a real IOC detection fires" 68; echo -e ": $(booleantoyesno "$enablealertemail")"
@@ -2860,14 +3122,32 @@ vadvancedalerting()
     if [ "$alertlevel" = "critical" ]; then alertleveldisp="Critical Only"; else alertleveldisp="All Alerts"; fi
     echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(4)${CClear} : "; padright "Alert level for the banner and email (All Alerts/Critical Only)" 68; echo -e ": ${CGreen}${alertleveldisp}${CClear}"
     echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(5)${CClear} : "; padright "AbuseIPDB score that makes a DNS match Critical (1-100)" 68; echo -e ": ${CGreen}${dnsescalatescore}%${CClear}"
+    menurow "(6)" "Alert emails (Right away / Daily summary, urgent ones right away)" "${CGreen}$(modevaluetext alertemaildelivery "$alertemaildelivery")${CClear}" 68 "$enablealertemail"
+    menurow "(7)" "Daily summary email of the last 24 hours' detections" "$(booleantoyesno "$dailysummary")" 68 "$enablealertemail"
+    summaryon=0; [ "$enablealertemail" -eq 1 ] && [ "$dailysummary" -eq 1 ] && summaryon=1
+    menurow "(8)" "  Also send the summary on days with nothing found" "$(booleantoyesno "$summaryallclear")" 68 "$summaryon"
+    menurow "(9)" "  Time of day the summary is sent (24-hour clock)" "${CGreen}$(printf '%02d' "$summaryhrs"):$(printf '%02d' "$summarymin")${CClear}" 68 "$summaryon"
+    allowcount=0; [ -s "$allowfile" ] && allowcount="$(awk -F'|' -v now="$(date +%s)" '$2 + 0 > now + 0' "$allowfile" | wc -l | tr -d ' ')"
+    menurow "(10)" "Items Allowed for 1 or 7 days - view, change or end early" "${CGreen}${allowcount}${CClear}" 67
     echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite} | ${CClear}"
     echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(e)${CClear} : Return to Advanced Settings${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo ""
-    read -p "Please select? (1-5, e=Exit): " sel
+    read -p "Please select? (1-10, e=Exit): " sel
     case "$sel" in
       1) togglesetting enablealertemail ;;
+      10) vallowlist ;;
+      6) [ "$enablealertemail" -eq 1 ] && { if [ "$alertemaildelivery" = "summary" ]; then alertemaildelivery="now"; else alertemaildelivery="summary"; fi; saveconfig; } ;;
+      7) [ "$enablealertemail" -eq 1 ] && togglesetting dailysummary ;;
+      8) [ "$summaryon" -eq 1 ] && togglesetting summaryallclear ;;
+      9) [ "$summaryon" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}$(printf '%02d' "$summaryhrs"):$(printf '%02d' "$summarymin")${CClear}"
+         read -p "New time for the daily summary, HH:MM (blank to keep current): " val
+         case "$val" in
+           [0-9]:[0-5][0-9]|[01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) summaryhrs="$(expr "${val%%:*}" + 0)"; summarymin="$(expr "${val#*:}" + 0)"; saveconfig ;;
+           "") ;;
+           *) echo -e "${CRed}Please enter a time like 08:00.${CClear}"; sleep 2 ;;
+         esac; } ;;
       2) [ "$enablealertemail" -eq 1 ] && { echo -e "Current: ${CGreen}${ratelimit}${CClear}"
          read -p "New email rate limit, emails/hr (0=unlimited, blank to keep current): " val
          [ -n "$val" ] && { validateint "$val" 0 && ratelimit="$val" && saveconfig; }; } ;;
@@ -3546,13 +3826,16 @@ vadvancednetwork()
     echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(2)${CClear} : "; padright "Watch security-relevant NVRAM vars (SSH/Telnet, WAN DNS, JFFS)" 68; echo -e ": $(booleantoyesno "$enablenvramwatch")"
     menurow "(3)" "Alert on new port-forward/DMZ/UPnP rules exposing LAN to WAN" "$(booleantoyesno "$enablefwrulediff")" 68 "$enablefsintegrity"
     menurow "(4)" "IP/CIDR Exceptions (excluded from conntrack feed matching)" "${CGreen}$(echo "$ipexceptions" | wc -w | tr -d ' ')${CClear} entries" 68 "$enableconntrackwatch"
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(5)${CClear} : "; padright "Skynet Firewall Import Integration" 68; echo -e ": $(booleantoyesno "$enableskynetimport")"
+    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite} | ${CClear}"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite} |-${CClear} : "; padright "Skynet Firewall Import Integration Enabled?" 68; echo -e ": $(booleantoyesno "$enableskynetimport")"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(5)${CClear} : "; padright "Skynet Firewall Import Settings" 68; echo -e ": ${CGreen}View${CClear}"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(6)${CClear} : "; padright "Recently blocked by IOCMON's lists - Mark a trusted site Allowed" 68; echo -e ": ${CGreen}View${CClear}"
     echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite} | ${CClear}"
     echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(e)${CClear} : Return to Advanced Settings${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo ""
-    read -p "Please select? (1-5, e=Exit): " sel
+    read -p "Please select? (1-6, e=Exit): " sel
     case "$sel" in
       1) togglesetting enableconntrackwatch ;;
       2) togglesetting enablenvramwatch ;;
@@ -3561,6 +3844,7 @@ vadvancednetwork()
            "A single IP (204.44.63.22) or a CIDR range (204.44.0.0/16) that conntrack should never compare" \
            "against a feed - checked and excluded first, before any feed indicator is ever considered." ;;
       5) vskynetintegration ;;
+      6) vskynetblocked ;;
       [Ee]) break ;;
       [Ee]!) exitallmenus=1; break ;;
       *) ;;
@@ -3596,11 +3880,12 @@ vskynetintegration()
     echo -e "${InvGreen} ${CClear} controls whether those are optionally included in this import too.${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} Disabling this feature removes every IOCMON-tagged entry from Skynet first, before the setting is saved. Items (3) and (4) below${CClear}"
-    echo -e "${InvGreen} ${CClear} let you force a fresh import or a full removal on demand, without waiting for the next scheduled feed refresh.${CClear}"
+    echo -e "${InvGreen} ${CClear} let you force a fresh import or a full removal on demand, without waiting for the next scheduled feed refresh. Item (5) chooses whether${CClear}"
+    echo -e "${InvGreen} ${CClear} all of IOCMON's lists or only the high-confidence ones are sent. What Skynet blocked because of them is listed at ${advsettingsmenunum}.5 item (6).${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo -e "${InvGreen} ${CClear}"
 
-    if skynetinstalled; then detecteddisp="${CGreen}Yes${CClear} (${skynetstoragepath})"; else detecteddisp="${CYellow}Not detected${CClear}"; fi
+    if skynetinstalled; then detecteddisp="${CGreen}Yes${CClear} (${skynetstoragepath})"; else detecteddisp="${CYellow}No - Skynet was not found, so this functionality is disabled${CClear}"; fi
     echo -e "${InvGreen} ${CClear} Skynet detected: ${detecteddisp}${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
@@ -3609,13 +3894,16 @@ vskynetintegration()
     menurow "(2)" "Also include Q-Feeds' larger, lower-confidence IP list in that import" "$(booleantoyesno "$skynetimportqfeeds")" 78 "$enableskynetimport"
     menurow "(3)" "Force a Skynet import now, from currently downloaded feeds (no new download)" "${CGreen}Run Now${CClear}" 78 "$enableskynetimport"
     menurow "(4)" "Remove all IOCMON-tagged entries from Skynet's ban list right now" "${CGreen}Run Now${CClear}" 78 "$enableskynetimport"
+    menurow "(5)" "Lists sent to Skynet (All / High-confidence only)" "${CGreen}$(modevaluetext skynetimportscope "$skynetimportscope")${CClear}" 78 "$enableskynetimport"
     echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite} | ${CClear}"
     echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(e)${CClear} : Return to Network & System Watches${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo ""
-    read -p "Please select? (1-4, e=Exit): " sel
+    read -p "Please select? (1-5, e=Exit): " sel
     case "$sel" in
+      5) [ "$enableskynetimport" -eq 1 ] && { if [ "$skynetimportscope" = "high" ]; then skynetimportscope="all"; else skynetimportscope="high"; fi; saveconfig
+         echo ""; echo -e "Lists sent to Skynet: ${CGreen}$(modevaluetext skynetimportscope "$skynetimportscope")${CClear}. This applies at the next feed refresh, or use item (3) to apply it now."; sleep 3; } ;;
       1)
         if [ "$enableskynetimport" -eq 1 ]; then
           echo ""
@@ -3624,9 +3912,10 @@ vskynetintegration()
             echo ""
             inlinestatus "Removing IOCMON-tagged entries from Skynet"
             removeskynetimports
+            skynetunallowall
             enableskynetimport=0
             resolvefeedsroot
-            [ -n "$feedsroot" ] && rm -f "$feedsroot/meta/skynet_import.hash"
+            [ -n "$feedsroot" ] && rm -f "$feedsroot/meta/skynet_import.hash" "$feedsroot/skynet_import.txt"
             saveconfig
             echo -e "\33[2K\r${CGreen}Skynet integration disabled - removed ${skynetremovedcount:-0} IOCMON-tagged entry/entries from Skynet's ban list.${CClear}"
             echo ""
@@ -3699,8 +3988,9 @@ vskynetintegration()
             else
               inlinestatus "Removing IOCMON-tagged entries from Skynet"
               removeskynetimports
+              skynetunallowall
               resolvefeedsroot
-              [ -n "$feedsroot" ] && rm -f "$feedsroot/meta/skynet_import.hash"
+              [ -n "$feedsroot" ] && rm -f "$feedsroot/meta/skynet_import.hash" "$feedsroot/skynet_import.txt"
               echo -e "\33[2K\r${CGreen}Removed ${skynetremovedcount:-0} of ${beforecount} IOCMON-tagged entry/entries from Skynet's ban list.${CClear}"
               echo -e "${CDkGray}The next feed refresh (or item (3) above) will re-import a fresh list, since integration is still enabled.${CClear}"
             fi
@@ -5138,8 +5428,12 @@ buildskynetimportfile()
 
   skynetprogress 2 6 "Building combined indicator list"
   : > "$out"
-  [ -s "$feedsroot/ips.txt" ] && cut -d'|' -f1 "$feedsroot/ips.txt" >> "$out"
-  [ "$skynetimportqfeeds" -eq 1 ] && [ -s "$feedsroot/qfeeds_ips.txt" ] && cat "$feedsroot/qfeeds_ips.txt" >> "$out"
+  if [ "$skynetimportscope" = "high" ]; then
+    [ -s "$feedsroot/ips.txt" ] && awk -F'|' '$2 ~ /(^|,)(feodo|spamhaus-drop|spamhaus-edrop|threatfox|urlhaus)(,|$)/ { print $1 }' "$feedsroot/ips.txt" >> "$out"
+  else
+    [ -s "$feedsroot/ips.txt" ] && cut -d'|' -f1 "$feedsroot/ips.txt" >> "$out"
+    [ "$skynetimportqfeeds" -eq 1 ] && [ -s "$feedsroot/qfeeds_ips.txt" ] && cat "$feedsroot/qfeeds_ips.txt" >> "$out"
+  fi
 
   skynetprogress 3 6 "Deduplicating indicator list"
   sort -u -o "$out" "$out"
@@ -5278,6 +5572,7 @@ syncskynetimport()
   [ -f "$hashfile" ] && oldhash="$(cat "$hashfile" 2>/dev/null)"
 
   if [ "$force" != "force" ] && [ "$newhash" = "$oldhash" ]; then
+    [ -s "$feedsroot/skynet_import.txt" ] || { cp "$importfile" "$feedsroot/skynet_import.txt"; } 2>/dev/null
     rm -f "$importfile"
     return 1
   fi
@@ -5285,7 +5580,7 @@ syncskynetimport()
   if [ "$entrycount" -eq 0 ]; then
     skynetprogress 5 6 "Removing previous IOCMON-tagged rule(s)"
     removeskynetimports
-    rm -f "$importfile"
+    rm -f "$importfile" "$feedsroot/skynet_import.txt"
     { echo "$newhash" > "$hashfile"; } 2>/dev/null
     return 1
   fi
@@ -5321,6 +5616,7 @@ syncskynetimport()
 
   if [ "$importrc" -eq 0 ]; then
     { echo "$newhash" > "$hashfile"; } 2>/dev/null
+    { mv -f "$importfile" "$feedsroot/skynet_import.txt"; } 2>/dev/null
     rm -f "$importfile"
     # Only once a new rule exists: a failed import keeps the old bans in force.
     if [ "$(skynetimportids)" != "$previmports" ]; then
@@ -5338,6 +5634,129 @@ syncskynetimport()
     printf '%s %s IOCMON[%s] - WARNING: Skynet import failed after 3 attempt(s) - will retry next refresh cycle. Last Skynet message: %s.%s\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "${lastmsg:-(none)}" "$failfile" >> "$logfile"
     return 3
   fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# skynetblockscan records Skynet's outbound blocks of addresses on IOCMON's own import list in state/skynet_blocked.log
+
+skynetblockscan()
+{
+  local range="/tmp/iocmon_skyblock.$$" imp
+  [ "$enableskynetimport" = "1" ] || return
+  resolvestateroot; resolvefeedsroot
+  [ -n "$stateroot" ] && [ -n "$feedsroot" ] || return
+  imp="$feedsroot/skynet_import.txt"
+  [ -f "$tvsyslog" ] || return
+  dnsreadrange "$tvsyslog" skyblock "$range"
+  if [ -s "$range" ] && [ -s "$imp" ]; then
+    grep -F '[BLOCKED - OUTBOUND]' "$range" | syslogaddyear | awk '
+      function n(ip,    o) { split(ip, o, "."); return ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4] }
+      FILENAME == ARGV[1] { if (index($1, "/")) { split($1, c, "/"); m = c[2] + 0; if (m < 1 || m > 32) next; net[m SUBSEP int(n(c[1]) / 2 ^ (32 - m))] = $1; mk[m] = 1 } else exact[$1] = $1; next }
+      {
+        src = ""; dst = ""; dpt = ""; pr = ""
+        for (i = 5; i <= NF; i++) { if ($i ~ /^SRC=/) src = substr($i, 5); else if ($i ~ /^DST=/) dst = substr($i, 5); else if ($i ~ /^DPT=/) dpt = substr($i, 5); else if ($i ~ /^PROTO=/) pr = substr($i, 7) }
+        if (dst !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || src !~ /^[0-9.]+$/) next
+        gsub(/[^0-9]/, "", dpt); gsub(/[^A-Za-z0-9]/, "", pr)
+        e = ""; if (dst in exact) e = dst; else { v = n(dst); for (m in mk) { k = m SUBSEP int(v / 2 ^ (32 - m)); if (k in net) { e = net[k]; break } } }
+        if (e != "") print $1 " " $2 " " $3 " " $4 "|" src "|" dst "|" dpt "|" pr "|" e
+      }' "$imp" - >> "$stateroot/skynet_blocked.log"
+    rotatelogfile "$stateroot/skynet_blocked.log" "$logsize"
+  fi
+  rm -f "$range"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# skynetblockedrows $1=output writes the last 7 days' IOCMON-caused Skynet blocks, one line per address, newest first
+
+skynetblockedrows()
+{
+  local out="$1" now replies="/tmp/iocmon_skyrep.$$"
+  : > "$out"
+  resolvestateroot; resolvefeedsroot
+  [ -n "$stateroot" ] || return
+  now="$(date +'%Y %m %d %H %M %S')"
+  devnamesrefresh 2>/dev/null
+  : > "$replies"
+  [ -n "$dnslogresolved" ] && [ -f "$dnslogresolved" ] && tail -n 20000 "$dnslogresolved" 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if (($i == "reply" || $i == "cached") && $(i + 2) == "is" && $(i + 3) ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print tolower($(i + 1)) "|" $(i + 3) }' >> "$replies"
+  for f in "$aghreplyfile" "$tdreplyfile"; do [ -s "$f" ] && tail -n 5000 "$f" >> "$replies"; done
+  logall "$stateroot/skynet_blocked.log" | awk -F'|' -v now="$now" -v names="$devnamefile" -v ips="$feedsroot/ips.txt" -v rep="$replies" '
+    function dn(y, m, d,    era, yoe, doy) { if (m <= 2) y -= 1; era = int((y >= 0 ? y : y - 399) / 400); yoe = y - era * 400
+      doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1; return era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468 }
+    BEGIN {
+      split(now, t, " "); cut = dn(t[1], t[2], t[3]) * 86400 + t[4] * 3600 + t[5] * 60 + t[6] - 7 * 86400
+      split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", mn, " "); for (i = 1; i <= 12; i++) mi[mn[i]] = i
+      while ((getline l < names) > 0) { if (l ~ /^#/) continue; p = index(l, " "); if (p) nm[substr(l, 1, p - 1)] = substr(l, p + 1) }
+      while ((getline l < rep) > 0) { p = index(l, "|"); if (p) dom[substr(l, p + 1)] = substr(l, 1, p - 1) }
+    }
+    NF >= 6 {
+      split($1, d, " "); if (!(d[1] in mi)) next; split(d[4], h, ":")
+      e = dn(d[3], mi[d[1]], d[2] + 0) * 86400 + h[1] * 3600 + h[2] * 60 + h[3]
+      if (e < cut) next
+      ip = $3; c[ip]++; if (!(ip in le) || e >= le[ip]) { le[ip] = e; lt[ip] = d[1] " " d[2] " " substr(d[4], 1, 5); port[ip] = $4; proto[ip] = $5 }
+      ent[ip] = $6; dv = ($2 in nm ? $2 " [" nm[$2] "]" : $2); if (index(" " devs[ip] ", ", " " dv ", ") == 0) devs[ip] = (devs[ip] == "" ? dv : devs[ip] ", " dv)
+    }
+    END {
+      for (ip in ent) want[ent[ip]] = 1
+      while ((getline l < ips) > 0) { split(l, f, "|"); if (f[1] in want) srcof[f[1]] = f[2] }
+      for (ip in ent) src[ip] = srcof[ent[ip]]
+      for (ip in c) printf "%012d\037%s\037%d\037%s\037%s\037%s\037%s\037%s\037%s\n", 999999999999 - le[ip], ip, c[ip], lt[ip], devs[ip], port[ip], proto[ip], src[ip], dom[ip]
+    }' | sort | cut -d"$(printf '\037')" -f2- > "$out"
+  rm -f "$replies"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# vskynetblocked lists the last 7 days' blocks caused by IOCMON's lists ($1=dash when opened by the (S) hotkey)
+
+vskynetblocked()
+{
+  local rows="/tmp/iocmon_skyrows.$$" us n ip cnt last devs port proto src dom sel line skyon=0 backto="Network & System Watches"
+  us="$(printf '\037')"
+  [ "$1" = "dash" ] && backto="the IOCMON main screen"
+  while true; do
+    clear
+    echo -en "${InvGreen} ${InvDkGray}${CWhite} "; padright "${advsettingsmenunum}.5.6 Recently Blocked by IOCMON's Lists" 136; echo -e "${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+    echo -e "${InvGreen} ${CClear} Connections Skynet blocked in the last 7 days because the address is on one of IOCMON's threat lists, newest first. If a site you trust${CClear}"
+    echo -e "${InvGreen} ${CClear} stopped working, choose its number to mark it Allowed for 1 day, 7 days or always; it works again straight away.${CClear}"
+    echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+    : > "$rows"
+    n=0
+    if ! skynetinstalled; then
+      echo -e "${InvGreen} ${CClear} ${CYellow}Skynet was not found, so this functionality is disabled.${CClear}"
+    elif [ "$enableskynetimport" -ne 1 ]; then
+      echo -e "${InvGreen} ${CClear} ${CYellow}Skynet Firewall Import Integration is off, so nothing is blocked by IOCMON's lists. Turn it on at ${advsettingsmenunum}.5 item (5), item (1).${CClear}"
+    else
+      skyon=1
+      skynetblockedrows "$rows"
+    fi
+    if [ "$skyon" -eq 0 ]; then
+      :
+    elif [ ! -s "$rows" ]; then
+      echo -e "${InvGreen} ${CClear} Nothing blocked by IOCMON's lists in the last 7 days.${CClear}"
+    else
+      while IFS="$us" read -r ip cnt last devs port proto src dom; do
+        n=$((n + 1)); [ "$n" -gt 30 ] && break
+        line="$(printf '%-12s %-15s %-6s %-28s %-24s %4sx' "$last" "$ip" "${port:--}" "$(phshort "${dom:--}" 28)" "$(phshort "$(emailfeedname "$src")" 24)" "$cnt")"
+        echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}$(printf '(%2d)' "$n")${CClear} $line $(allowtag ip "$ip")${CClear}"
+        echo -e "${InvGreen} ${CClear}       ${CDkGray}$(phshort "Device(s): ${devs:-unknown}" 128)${CClear}"
+      done < "$rows"
+    fi
+    echo -e "${InvGreen} ${CClear}"
+    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( e)${CClear} : Return to ${backto}${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+    echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
+    echo ""
+    if [ "$n" -gt 0 ]; then read -p "Please select? (1-$([ "$n" -gt 30 ] && echo 30 || echo "$n"), e=Exit): " sel; else read -p "Please select? (e=Exit): " sel; fi
+    case "$sel" in
+      [Ee]) break ;;
+      [Ee]!) [ "$1" = "dash" ] || exitallmenus=1; break ;;
+      ''|*[!0-9]*) ;;
+      *) ip="$(sed -n "${sel}p" "$rows" | cut -d"$us" -f1)"
+         [ -n "$ip" ] && [ "$sel" -le 30 ] && vallowpick ip "$ip" ;;
+    esac
+  done
+  rm -f "$rows"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -6046,6 +6465,178 @@ sendbatchmessage()
     _SendEMailNotification_ "IOCMON v$version" "$emailSubject" "$tmpEMailBodyFile" "$emailBodyTitle"
 
   fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# summaryentries $1=output writes the last 24 hours' IoC alerts, one line per kind+indicator+source with counts, Critical first
+
+summaryentries()
+{
+  local now
+  now="$(date +'%Y %m %d %H %M %S')"
+  : > "$1"
+  [ -n "$stateroot" ] || return
+  logall "$stateroot/ioc_alerts.log" | awk -F' [|] ' -v now="$now" '
+    function dn(y, m, d,    era, yoe, doy) { if (m <= 2) y -= 1; era = int((y >= 0 ? y : y - 399) / 400); yoe = y - era * 400
+      doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1; return era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468 }
+    BEGIN { split(now, n, " "); cut = dn(n[1], n[2], n[3]) * 86400 + n[4] * 3600 + n[5] * 60 + n[6] - 86400
+      split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", mn, " "); for (i = 1; i <= 12; i++) mi[mn[i]] = i }
+    NF >= 4 {
+      split($1, t, " "); if (!(t[1] in mi) || t[3] !~ /^[0-9][0-9][0-9][0-9]$/) next
+      split(t[4], h, ":"); e = dn(t[3], mi[t[1]], t[2] + 0) * 86400 + h[1] * 3600 + h[2] * 60 + h[3]
+      if (e < cut) next
+      sev = "warning"; for (i = 5; i <= NF; i++) if ($i ~ /^sev:/) { sev = substr($i, 5); break }
+      k = $2 SUBSEP $3 SUBSEP $4
+      if (!(k in c)) { first[k] = t[1] " " t[2] " " substr(t[4], 1, 5); ord[++no] = k }
+      c[k]++; last[k] = t[1] " " t[2] " " substr(t[4], 1, 5); det[k] = (NF >= 5 && $5 !~ /^sev:/ ? $5 : ""); sv[k] = sev
+    }
+    END { for (i = 1; i <= no; i++) { k = ord[i]; split(k, p, SUBSEP); r = (sv[k] == "critical" ? 1 : (sv[k] == "warning" ? 2 : 3))
+      printf "%d%08d\037%s\037%s\037%s\037%s\037%s\037%d\037%s\037%s\n", r, 99999999 - c[k], sv[k], p[1], p[2], p[3], det[k], c[k], first[k], last[k] } }
+  ' | sort > "$1"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# summarytitle $1=kind $2=source prints a short plain-words title for one kind of finding
+
+summarytitle()
+{
+  case "$1:$2" in
+    conntrack:*) echo "Connection to an address on a threat list" ;;
+    dns:dns-tunnel-heuristic) echo "Unusual DNS lookups (possible data hidden in DNS)" ;;
+    dns:*) echo "Lookup of a domain on a threat list" ;;
+    auth:*) echo "Repeated failed logins to the router" ;;
+    fsintegrity:iocmon-signature|fsintegrity:iocmon-unsigned) echo "IOCMON's own files failed their signature check" ;;
+    fsintegrity:addon-signature) echo "An add-on failed its author's signature check" ;;
+    fsintegrity:ssh-directory-change) echo "An SSH key or SSH setting changed" ;;
+    fsintegrity:startup-script-*|fsintegrity:router-config-*) echo "A router startup or configuration file changed" ;;
+    fsintegrity:new-executable) echo "A new program file appeared" ;;
+    fsintegrity:permission-escalation) echo "A file was made writable or runnable" ;;
+    fsintegrity:etc-critical-*) echo "A core account, login or certificate file changed" ;;
+    fsintegrity:*) echo "A file matching known malware" ;;
+    nvram:*) echo "A router setting changed" ;;
+    cron:*) echo "A new scheduled task appeared" ;;
+    firewall:*|*:nat-rule) echo "A new port forward or UPnP rule" ;;
+    simulated:*) echo "Test detection" ;;
+    *) echo "Security event ($1)" ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# summaryadvice $1=kind $2=source prints the one thing to do about a finding, in plain words
+
+summaryadvice()
+{
+  case "$1:$2" in
+    conntrack:*) echo "Check the device for unwanted software or a browser extension you didn't add. If you know and trust the address, mark it Allowed on IOCMON's web page." ;;
+    dns:dns-tunnel-heuristic) echo "Often harmless (some apps and content networks do this). If you recognise the domain, mark it Allowed; otherwise check the device." ;;
+    dns:*) echo "Popular sites such as GitHub are sometimes listed because malware was once hosted there. If you trust the site, mark it Allowed; otherwise check the device." ;;
+    auth:*) echo "If you don't need SSH or the router's web page reachable from the internet, turn off that WAN access under the router's Administration - System settings." ;;
+    fsintegrity:iocmon-signature|fsintegrity:iocmon-unsigned) echo "Reinstall IOCMON from its official page." ;;
+    fsintegrity:addon-signature) echo "It may be a modified copy. Reinstall the add-on from its official source." ;;
+    fsintegrity:ssh-directory-change) echo "If you didn't add an SSH key yourself, remove it and change the router's password." ;;
+    fsintegrity:startup-script-*|fsintegrity:router-config-*|fsintegrity:new-executable|fsintegrity:permission-escalation) echo "If you didn't just install or update an add-on, look at this file." ;;
+    fsintegrity:etc-critical-*) echo "If you didn't change router accounts, passwords or certificates, look into this file." ;;
+    fsintegrity:*) echo "Remove the add-on or script that installed it. If you don't know where it came from, consider a factory reset." ;;
+    nvram:*) echo "If you didn't change it, check the router's settings (for example its DNS servers)." ;;
+    cron:*) echo "If you didn't just install an add-on, check what this task runs." ;;
+    firewall:*|*:nat-rule) echo "If you didn't add it, remove it, and consider turning UPnP off." ;;
+    simulated:*) echo "This was a test started from IOCMON. Nothing to do." ;;
+    *) echo "Review this event in IOCMON's IoC Detections log." ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# dailysummarybody $1=output writes the daily summary email body and sets summarycount (findings) and summarycrit
+
+dailysummarybody()
+{
+  local out="$1" ent="/tmp/iocmon_summary.$$" us key sev kind ind src det cnt first last i=0 dev what what2 listed bytype indic ncrit=0 nwarn=0 ninfo=0 mon="not running"
+  us="$(printf '\037')"
+  resolvestateroot; resolvefeedsroot
+  summaryentries "$ent"
+  summarycount="$(wc -l < "$ent" | tr -d ' ')"
+  bytype="$(awk -F"$us" '{ n[$3] += $7 } END {
+    split("conntrack connections dns DNS-lookups auth login-attempts fsintegrity file-changes nvram setting-changes cron scheduled-tasks firewall firewall-rules simulated tests", w, " ")
+    for (i = 1; i < 18; i += 2) lab[w[i]] = w[i + 1]
+    for (k in n) { l = (k in lab ? lab[k] : k); gsub(/-/, " ", l); printf "%s%s %d", (o++ ? ", " : ""), l, n[k] } }' "$ent")"
+  while IFS="$us" read -r key sev kind ind src det cnt first last; do
+    case "$sev" in critical) ncrit=$((ncrit + 1)) ;; warning) nwarn=$((nwarn + 1)) ;; *) ninfo=$((ninfo + 1)) ;; esac
+  done < "$ent"
+  summarycrit="$ncrit"
+  [ -f "$pidfile" ] && iocmonpid "$(cat "$pidfile" 2>/dev/null)" && mon="running"
+  {
+    printf "<b>Date/Time:</b> %s\n\n" "$(date +'%b %d %Y %X')"
+    if [ "$summarycount" -eq 0 ]; then
+      emailrow "" "All clear: IOCMON found no threats in the last 24 hours."
+    else
+      emailrow "" "IOCMON's findings from the last 24 hours, most serious first. Each one is listed once, with how often it was seen."
+      printf "\n"
+      emailsection "Findings ($summarycount: $ncrit Critical, $nwarn Warning, $ninfo Info)"
+      while IFS="$us" read -r key sev kind ind src det cnt first last; do
+        i=$((i + 1))
+        if [ "$i" -gt 20 ]; then emailrow "" "... and $((summarycount - 20)) more in IOCMON's IoC Detections log."; break; fi
+        dev=""; what="$ind"
+        case "$ind" in *"->"*) dev="${ind%%->*}"; what="${ind#*->}" ;; esac
+        if isfeedmatchsource "$src"; then listed="Listed by"; what2="$(emailfeedname "$src")"; else listed="Found by"; what2="IOCMON's own check"; fi
+        emailrow "" "$i. $(echo "$sev" | tr 'a-z' 'A-Z') - $(summarytitle "$kind" "$src")" b
+        emailrow "What matched" "$what"
+        [ -n "$dev" ] && emailrow "Device" "$dev"
+        emailrow "$listed" "$what2"
+        if [ "$cnt" -eq 1 ]; then emailrow "Seen" "once, $first"; else emailrow "Seen" "$cnt times, first $first, last $last"; fi
+        emailrow "What to do" "$(summaryadvice "$kind" "$src")"
+        printf "\n"
+      done < "$ent"
+    fi
+    printf "\n"
+    emailsection "IOCMON status"
+    emailrow "Monitor" "$mon"
+    emailrow "Storage" "$(case "$drivelaststate" in readonly) echo "external drive read-only" ;; missing) echo "external drive not available" ;; jffs) echo "JFFS only (no drive)" ;; *) echo "external drive ok" ;; esac)"
+    emailrow "Threat lists" "oldest update $(feedsoldestfetch)"
+    indic="$(feedsourcecounts | sed 's/tf=/ThreatFox /; s/sh=/Spamhaus /; s/fd=/Feodo /; s/na=/NetAPI /; s/uh=/URLhaus /; s/qf=/Q-Feeds /; s/ *$//')"
+    emailrow "Indicators" "${indic:-none yet}"
+    emailrow "Detections" "${bytype:-none}"
+  } > "$out"
+  rm -f "$ent"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# dailysummarysend sends the daily summary once a day at or after its set time; nothing on a clear day unless summaryallclear
+
+dailysummarysend()
+{
+  local today nowmin duemin last tries=0 lastepoch=0 now body subject
+  [ "$dailysummary" = "1" ] && [ "$enablealertemail" = "1" ] || return
+  today="$(date +%Y-%m-%d)"; now="$(date +%s)"
+  nowmin=$(( $(date +%H | sed 's/^0//') * 60 + $(date +%M | sed 's/^0//') ))
+  duemin=$(( summaryhrs * 60 + summarymin ))
+  [ "$nowmin" -ge "$duemin" ] || return
+  [ -f "$summarylastfile" ] && read -r last tries lastepoch < "$summarylastfile"
+  case "$last" in "$today") return ;; "$today-failed") [ "${tries:-0}" -ge 3 ] && return; [ $((now - ${lastepoch:-0})) -lt 3600 ] && return ;; *) tries=0 ;; esac
+  if ! mkdir "$summarylock" 2>/dev/null; then
+    [ -f "$summarylock/pid" ] && kill -0 "$(cat "$summarylock/pid" 2>/dev/null)" 2>/dev/null && return
+    rm -rf "$summarylock"; mkdir "$summarylock" 2>/dev/null || return
+  fi
+  echo "$$" > "$summarylock/pid"
+  body="/tmp/var/tmp/tmpEMailBody_${scriptFileNTag}.summary.$$.TXT"
+  dailysummarybody "$body"
+  if [ "$summarycount" -eq 0 ] && [ "$summaryallclear" != "1" ]; then
+    echo "$today" > "$summarylastfile"
+    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: Daily summary: nothing found in the last 24 hours, so no email was sent." >> "$logfile"
+    rm -f "$body"; rm -rf "$summarylock"; return
+  fi
+  if [ "$summarycount" -eq 0 ]; then subject="IOCMON daily summary: all clear"
+  else subject="IOCMON daily summary: $summarycount finding(s), $summarycrit Critical"; fi
+  loadcemlibrary
+  cemIsFormatHTML=true
+  cemIsVerboseMode=false
+  _SendEMailNotification_ "IOCMON v$version" "$subject" "$body" "$subject"
+  if [ "${emailsendrc:-1}" -eq 0 ]; then
+    echo "$today" > "$summarylastfile"
+  else
+    echo "$today-failed $((${tries:-0} + 1)) $now" > "$summarylastfile"
+    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - ERROR: The daily summary email could not be sent (attempt $((${tries:-0} + 1)) of 3, retried hourly)." >> "$logfile"
+  fi
+  rm -f "$body"; rm -rf "$summarylock"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -6838,6 +7429,17 @@ reputationstatus()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
+# alerturgent $1=kind $2=source succeeds for the few alerts that are emailed right away even when emails go to the daily summary
+
+alerturgent()
+{
+  case "$1" in simulated|test) return 0 ;; esac
+  case "$2" in iocmon-signature|iocmon-unsigned|ssh-directory-change|startup-script-edit) return 0 ;; esac
+  [ "$1" = "fsintegrity" ] && isfeedmatchsource "$2" && return 0
+  return 1
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
 # isfeedmatchsource tells a real feed-indicator match ($1=source) apart from a behavioral/heuristic detection.
 
 isfeedmatchsource()
@@ -6953,16 +7555,23 @@ raisealert()
   { awk -F'\t' -v k="$key" -v c="$((nowepoch - cooldownsec))" '$1!=k && $2>=c' "$dbfile"; printf '%s\t%s\n' "$key" "$nowepoch"; } > "${dbfile}.tmp"
   mv "${dbfile}.tmp" "$dbfile"
 
+  local allowuntil=""
+  [ -s "$allowfile" ] && allowkey "$kind" "$indicator" "$source" && allowuntil="$(allowlive "$allowlist" "$allowvalue")"
   case "$kind" in conntrack|dns) indicator="$(devnametag "$indicator")" ;; esac
-  [ -n "$stateroot" ] && reputationlookup "$kind" "$indicator" "$source"
-  astraeaintel "$(astraeatarget "$kind" "$indicator")"
-
-  alertseverity "$kind" "$indicator" "$source" "$detail" "$repscore" "$repwl"
-  sevtag="$(echo "$alertsev" | tr 'a-z' 'A-Z')"
-  printf '%s %s IOCMON[%s] - WARNING: IOC match (%s): %s matched %s (%s) [%s].\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "$kind" "$indicator" "$source" "$detail" "$sevtag" >> "$logfile"
 
   local raisebanner=1
-  [ "$alertlevel" = "critical" ] && [ "$alertsev" != "critical" ] && raisebanner=0
+  if [ -n "$allowuntil" ]; then
+    detail="Allowed by you until $(allowwhen "$allowuntil") - $detail"
+    alertsev="info"; raisebanner=0
+    printf '%s %s IOCMON[%s] - INFO: IOC match (%s): %s matched %s (%s) - not alerted.\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "$kind" "$indicator" "$source" "$detail" >> "$logfile"
+  else
+    [ -n "$stateroot" ] && reputationlookup "$kind" "$indicator" "$source"
+    astraeaintel "$(astraeatarget "$kind" "$indicator")"
+    alertseverity "$kind" "$indicator" "$source" "$detail" "$repscore" "$repwl"
+    sevtag="$(echo "$alertsev" | tr 'a-z' 'A-Z')"
+    printf '%s %s IOCMON[%s] - WARNING: IOC match (%s): %s matched %s (%s) [%s].\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "$kind" "$indicator" "$source" "$detail" "$sevtag" >> "$logfile"
+    [ "$alertlevel" = "critical" ] && [ "$alertsev" != "critical" ] && raisebanner=0
+  fi
 
   if [ -n "$stateroot" ]; then
     local alertline
@@ -6988,7 +7597,7 @@ raisealert()
     fi
   fi
 
-  [ "$raisebanner" -eq 1 ] && queueemailalert "$kind" "$indicator" "$source" "$detail" "$repip" "$inteltarget"
+  [ "$raisebanner" -eq 1 ] && { [ "$alertemaildelivery" != "summary" ] || alerturgent "$kind" "$source"; } && queueemailalert "$kind" "$indicator" "$source" "$detail" "$repip" "$inteltarget"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -9434,6 +10043,43 @@ iswritablebit()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
+# permscan $1=manifest $2=output $3=progress label writes "path<TAB>exec<TAB>write" per file, one find or ls per folder
+
+permscan()
+{
+  local manifest="$1" out="$2" label="$3" dirs="/tmp/iocmon_permdirs.$$" listing="/tmp/iocmon_permls.$$" miss="/tmp/iocmon_permmiss.$$" d realdir path n=0 total pex pwr
+  : > "$out"; : > "$listing"
+  if [ "${findsupportsprintf:-0}" -eq 1 ]; then
+    for d in $(fswatchlist); do
+      [ -d "$d" ] || continue
+      realdir="$(realdirpath "$d")"
+      "$findbin" "$realdir" -type f -printf '%p\t%M\n' 2>/dev/null >> "$listing"
+    done
+  else
+    awk '{ d = $0; sub(/\/[^\/]*$/, "", d); if (d == "") d = "/"; if (!(d in s)) { s[d] = 1; print d } }' "$manifest" > "$dirs"
+    total="$(wc -l < "$dirs" | tr -d ' ')"
+    while IFS= read -r d; do
+      n=$((n + 1))
+      [ $((n % 10)) -eq 0 ] && fsscanprogress "$label" "$n" "$total"
+      ls -lnA "$d" 2>/dev/null | awk -v d="$d" '/^-/ { m = $1; l = $0; for (i = 1; i <= 8; i++) sub(/^[^ ]+ +/, "", l); print (d == "/" ? "" : d) "/" l "\t" m }' >> "$listing"
+    done < "$dirs"
+  fi
+  awk -F'\t' -v miss="$miss" 'FILENAME == ARGV[1] { mode[$1] = $2; next }
+    $0 == "" { next }
+    !($0 in mode) { print > miss; next }
+    { m = mode[$0]; ex = (substr(m, 4, 1) ~ /[xst]/ || substr(m, 7, 1) ~ /[xst]/ || substr(m, 10, 1) ~ /[xst]/) ? 1 : 0
+      wr = (substr(m, 2, 9) ~ /w/) ? 1 : 0; print $0 "\t" ex "\t" wr }' "$listing" "$manifest" > "$out"
+  if [ -s "$miss" ]; then
+    while IFS= read -r path; do
+      if [ -x "$path" ]; then pex=1; else pex=0; fi
+      if iswritablebit "$path"; then pwr=1; else pwr=0; fi
+      printf '%s\t%s\t%s\n' "$path" "$pex" "$pwr" >> "$out"
+    done < "$miss"
+  fi
+  rm -f "$dirs" "$listing" "$miss"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
 # filesizeof echoes $1's byte size via ls -l - measured far cheaper per call than wc -c on real hardware.
 
 filesizeof()
@@ -9546,16 +10192,7 @@ checkfsintegrity()
     buildsizebaseline "$newsizebaseline" "$oldmanifest" "Building initial size baseline" "$fsscannedcount"
     mv "$newsizebaseline" "$sizebaseline"
     if [ "$enablepermwatch" -eq 1 ]; then
-      scancounter=0
-      : > "$newpermbaseline"
-      while IFS= read -r path; do
-        [ -z "$path" ] && continue
-        scancounter=$((scancounter+1))
-        [ $((scancounter % 25)) -eq 0 ] && fsscanprogress "Building initial permission baseline" "$scancounter" "$fsscannedcount"
-        if [ -x "$path" ]; then pex=1; else pex=0; fi
-        if iswritablebit "$path"; then pwr=1; else pwr=0; fi
-        printf '%s\t%s\t%s\n' "$path" "$pex" "$pwr" >> "$newpermbaseline"
-      done < "$oldmanifest"
+      permscan "$oldmanifest" "$newpermbaseline" "Building initial permission baseline"
       mv "$newpermbaseline" "$permbaseline"
     fi
     touch "$lastnewfile" "$lastmodfile" "$lastdelfile" "$lastpermfile"
@@ -9617,16 +10254,7 @@ checkfsintegrity()
 
   : > "$permchangesfile"
   if [ "$enablepermwatch" -eq 1 ]; then
-    scancounter=0
-    : > "$newpermbaseline"
-    while IFS= read -r path; do
-      [ -z "$path" ] && continue
-      scancounter=$((scancounter+1))
-      [ $((scancounter % 25)) -eq 0 ] && fsscanprogress "Computing permission baseline" "$scancounter" "$sizetotal"
-      if [ -x "$path" ]; then pex=1; else pex=0; fi
-      if iswritablebit "$path"; then pwr=1; else pwr=0; fi
-      printf '%s\t%s\t%s\n' "$path" "$pex" "$pwr" >> "$newpermbaseline"
-    done < "$oldmanifest"
+    permscan "$oldmanifest" "$newpermbaseline" "Computing permission baseline"
 
     if [ -s "$permbaseline" ]; then
       awk -F'\t' '
@@ -10454,7 +11082,7 @@ addtodnsexception()
   maxnum="$(wc -l < "$dnsnummapfile" | tr -d ' ')"
   if [ "$maxnum" -ge 10 ]; then displayrange="1-9, 0 for #10"; else displayrange="1-${maxnum}"; fi
   echo ""
-  read -p "Please enter the corresponding log entry number of the domain to add to the DNS Exceptions List (${displayrange}, blank to cancel): " num
+  read -p "Please enter the log entry number of the domain to mark Allowed (${displayrange}, blank to cancel): " num
 
   if [ -z "$num" ]; then
     renderdashboard
@@ -10478,16 +11106,7 @@ addtodnsexception()
     renderdashboard
     return
   fi
-  if indnsexceptionlist "$base"; then
-    echo -e "${CYellow}${base} is already in the DNS Exceptions list.${CClear}"
-  else
-    dnsexceptions="${dnsexceptions:+$dnsexceptions }$base"
-    saveconfig
-    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: Added $base to dnsexceptions via the (Z) hotkey (entry #$origkey: $domain)." >> "$logfile"
-    echo ""
-    echo -e "${CGreen}Added ${base} to the DNS Exceptions list.${CClear}"
-  fi
-  sleep 2
+  vallowpick dns "$base"
   renderdashboard
 }
 
@@ -10687,12 +11306,13 @@ schedulecron()
 {
   which cru >/dev/null 2>&1 || return
 
-  local crulist updatecmd feedscmd fsintcmd
+  local crulist updatecmd feedscmd fsintcmd summarycmd
   crul
   crulist="$cruout"
   updatecmd="$schedulemin $schedulehrs * * * sh $apppath -autoupdate"
   feedscmd="0 */$feedupdatehrs * * * sh $apppath -updatefeeds"
   fsintcmd="0 */$fsintegrityhrs * * * sh $apppath -fsintegrity"
+  summarycmd="$summarymin $summaryhrs * * * sh $apppath -summary"
 
   local wantedlines=""
   if [ "$schedule" -eq 1 ]; then
@@ -10706,6 +11326,13 @@ schedulecron()
   echo "$crulist" | grep -qF "$fsintcmd #IOCMONFsIntegrity#" || { $timeoutcmd$timeoutsec cru d IOCMONFsIntegrity >/dev/null 2>&1; $timeoutcmd$timeoutsec cru a IOCMONFsIntegrity "$fsintcmd"; }
   wantedlines="${wantedlines}cru a IOCMONFeeds \"$feedscmd\" # iocmon-cron
 cru a IOCMONFsIntegrity \"$fsintcmd\" # iocmon-cron"
+  if [ "$dailysummary" = "1" ] && [ "$enablealertemail" = "1" ]; then
+    echo "$crulist" | grep -qF "$summarycmd #IOCMONSummary#" || { $timeoutcmd$timeoutsec cru d IOCMONSummary >/dev/null 2>&1; $timeoutcmd$timeoutsec cru a IOCMONSummary "$summarycmd"; }
+    wantedlines="${wantedlines}
+cru a IOCMONSummary \"$summarycmd\" # iocmon-cron"
+  else
+    echo "$crulist" | grep -q '#IOCMONSummary#' && $timeoutcmd$timeoutsec cru d IOCMONSummary >/dev/null 2>&1
+  fi
 
   local currentlines="" currentsorted wantedsorted
   [ -f /jffs/scripts/services-start ] && currentlines="$(grep '# iocmon-cron' /jffs/scripts/services-start)"
@@ -11287,6 +11914,28 @@ webpublishlogs()
   webpublishlog fsdel "${stateroot:+$stateroot/fs_last_deleted.txt}" 200 all
   webpublishlog fsperm "${stateroot:+$stateroot/fs_last_permchanged.txt}" 200 all
   webpublishexceptions
+  webpublishblocked
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# webpublishblocked writes blocked.htm (code|last|count|devices|ip|port|domain|feed) for the page's Recently Blocked panel
+
+webpublishblocked()
+{
+  local dst="$webuidir/blocked.htm" rows="/tmp/iocmon_webblk.$$" us
+  [ -d "$webuidir" ] || return
+  if [ "$enableskynetimport" != "1" ]; then rm -f "$dst"; return; fi
+  us="$(printf '\037')"
+  skynetblockedrows "$rows"
+  {
+    echo "iocmon=1"
+    cut -d"$us" -f1 "$rows" | sed 's/^/@ip|/' | awk -v m=cand "$webexcawk" | awk -F'|' -v us="$us" -v rows="$rows" '
+      { code[$4] = $1 }
+      END { while ((getline l < rows) > 0) { split(l, f, us); if (!(f[1] in code)) continue
+        printf "%s|%s|%s|%s|%s|%s|%s|%s\n", code[f[1]], f[3], f[2], f[4], f[1], f[5], f[8], f[7] } }' | webescape
+  } > "$dst.t"
+  mv -f "$dst.t" "$dst"
+  rm -f "$rows"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -11570,6 +12219,15 @@ webexclistlines()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
+# webexcextralines prints "@list|value" lines for live timed Allowed entries and the last 7 days' Skynet-blocked addresses
+
+webexcextralines()
+{
+  [ -s "$allowfile" ] && awk -F'|' -v now="$(date +%s)" '$2 + 0 > now + 0 { x = $0; sub(/^[^|]*[|][^|]*[|][^|]*[|]/, "", x); print "@" $1 "|" x }' "$allowfile"
+  [ -n "$stateroot" ] && [ "$enableskynetimport" = "1" ] && logall "$stateroot/skynet_blocked.log" | cut -d'|' -f3 | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u | sed 's/^/@ip|/'
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
 # webexcin $1=list $2=value succeeds while that exact value is in that exception list (cron: same command, any schedule)
 
 webexcin()
@@ -11597,6 +12255,330 @@ webexclabel()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
+# allowkey $1=kind $2=indicator $3=source sets allowlist and allowvalue, the Allowed entry an alert belongs to (as webexcawk does)
+
+allowkey()
+{
+  allowlist=""; allowvalue=""
+  case "$1" in
+    dns) allowlist="dns"; allowvalue="$(basedomain "$(echo "${2##*->}" | tr 'A-Z' 'a-z')")" ;;
+    conntrack) allowlist="ip"; allowvalue="${2##*->}" ;;
+    fsintegrity) case "$3" in etc-critical-*|addon-signature) return 1 ;; esac; allowlist="file"; allowvalue="$2" ;;
+    cron) allowlist="cron"; allowvalue="$2" ;;
+    *) return 1 ;;
+  esac
+  [ -n "$allowvalue" ]
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# allowlive $1=list $2=value prints the expiry epoch of a timed Allowed entry that hasn't ended yet
+
+allowlive()
+{
+  [ -s "$allowfile" ] || return 1
+  awk -F'|' -v l="$1" -v v="$2" -v now="$(date +%s)" '$1 == l && $2 + 0 > now + 0 { x = $0; sub(/^[^|]*[|][^|]*[|][^|]*[|]/, "", x); if (x == v) { print $2; f = 1; exit } } END { exit (f ? 0 : 1) }' "$allowfile"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# allowstate $1=list $2=value prints always, the expiry epoch of a timed entry, or off
+
+allowstate()
+{
+  local e
+  if webexcin "$1" "$2"; then echo "always"; elif e="$(allowlive "$1" "$2")"; then echo "$e"; else echo "off"; fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# allowleft $1=epoch prints the time left until it, e.g. "6d 23h", "5h 10m" or "12m"
+
+allowleft()
+{
+  local d=$(($1 - $(date +%s)))
+  [ "$d" -lt 60 ] && d=60
+  if [ "$d" -ge 86400 ]; then echo "$((d / 86400))d $((d % 86400 / 3600))h"
+  elif [ "$d" -ge 3600 ]; then echo "$((d / 3600))h $((d % 3600 / 60))m"
+  else echo "$((d / 60))m"; fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# allowwhen $1=epoch prints it as a short local date and time, e.g. "Dec 05 08:00"
+
+allowwhen()
+{
+  date -d "@$1" +'%b %d %H:%M' 2>/dev/null || echo "$1"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# allowtag $1=list $2=value prints the coloured [Allowed: ...] tag the terminal shows for an entry
+
+allowtag()
+{
+  local st
+  st="$(allowstate "$1" "$2")"
+  case "$st" in
+    always) echo "${CGreen}[Allowed: Always]${CClear}" ;;
+    off) echo "${CDkGray}[Allowed: Off]${CClear}" ;;
+    *) echo "${CYellow}[Allowed: $(allowleft "$st")]${CClear}" ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# allowdroptimed $1=list $2=value removes that entry's timed line from the Allowed file
+
+allowdroptimed()
+{
+  [ -s "$allowfile" ] || return 0
+  awk -F'|' -v l="$1" -v v="$2" '{ x = $0; sub(/^[^|]*[|][^|]*[|][^|]*[|]/, "", x) } !($1 == l && x == v)' "$allowfile" > "$allowfile.t" 2>/dev/null
+  mv -f "$allowfile.t" "$allowfile"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# excaddentry $1=list $2=value adds a value to its permanent exception list in memory (DNS, IP, file or cron)
+
+excaddentry()
+{
+  local nl
+  nl="$(printf '\nx')"; nl="${nl%x}"
+  case "$1" in
+    dns) dnsexceptions="${dnsexceptions:+$dnsexceptions }$2" ;;
+    ip) ipexceptions="${ipexceptions:+$ipexceptions }$2" ;;
+    file) fsexcludefiles="${fsexcludefiles:+$fsexcludefiles }$2" ;;
+    cron) if [ -z "$cronexceptions" ]; then cronexceptions="$2"; else cronexceptions="$cronexceptions$nl$2"; fi ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# excdelentry $1=list $2=value removes a value from its permanent exception list in memory
+
+excdelentry()
+{
+  local w x kept="" nl key
+  nl="$(printf '\nx')"; nl="${nl%x}"
+  case "$1" in
+    dns|ip|file)
+      eval "w=\"\$$(case "$1" in dns) echo dnsexceptions ;; ip) echo ipexceptions ;; *) echo fsexcludefiles ;; esac)\""
+      for x in $w; do [ "$x" != "$2" ] && kept="${kept:+$kept }$x"; done
+      case "$1" in dns) dnsexceptions="$kept" ;; ip) ipexceptions="$kept" ;; *) fsexcludefiles="$kept" ;; esac ;;
+    cron)
+      key="$(cronmatchkey "$2")"
+      while IFS= read -r w; do
+        [ -z "$w" ] && continue
+        [ "$(cronmatchkey "$w")" = "$key" ] && continue
+        if [ -z "$kept" ]; then kept="$w"; else kept="$kept$nl$w"; fi
+      done <<EOF
+$cronexceptions
+EOF
+      cronexceptions="$kept" ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# skynetimportcovers $1=ip succeeds when the address is on the list IOCMON last imported into Skynet (exactly or in a range)
+
+skynetimportcovers()
+{
+  [ "$enableskynetimport" = "1" ] || return 1
+  resolvefeedsroot
+  [ -n "$feedsroot" ] && [ -s "$feedsroot/skynet_import.txt" ] || return 1
+  awk -v ip="$1" 'function n(a,    o) { split(a, o, "."); return ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4] }
+    BEGIN { v = n(ip) }
+    $1 == ip { f = 1; exit }
+    index($1, "/") { split($1, c, "/"); m = c[2] + 0; if (m >= 1 && m <= 32 && int(n(c[1]) / 2 ^ (32 - m)) == int(v / 2 ^ (32 - m))) { f = 1; exit } }
+    END { exit (f ? 0 : 1) }' "$feedsroot/skynet_import.txt"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# skynetallowhas $1=ip succeeds when IOCMON put that address on Skynet's whitelist (including a removal still pending)
+
+skynetallowhas()
+{
+  [ -s "$skynetallowfile" ] && awk -F'|' -v ip="$1" '$1 == ip { f = 1 } END { exit (f ? 0 : 1) }' "$skynetallowfile"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# skynetallow $1=ip adds an address IOCMON's list blocks to Skynet's whitelist, so an Allowed site works at once
+
+skynetallow()
+{
+  local out="/tmp/iocmon_skyallow.$$" rc
+  skynetallowhas "$1" && return 0
+  skynetimportcovers "$1" && skynetinstalled || return 0
+  runlimited 60 "$out" - sh /jffs/scripts/firewall whitelist ip "$1" "IOCMON Allowed"; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "$1" >> "$skynetallowfile"
+    allowmsg="$allowmsg Skynet lets it through now."
+    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: Added $1 to Skynet's whitelist for an Allowed entry." >> "$logfile"
+  else
+    allowmsg="$allowmsg Skynet didn't accept the whitelist entry ($(skynetcleanoutput < "$out" 2>/dev/null | tail -n 1 | cut -c1-100)), so it stays blocked until the next feed refresh; try again in a minute."
+    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: Skynet did not accept a whitelist entry for $1 (exit $rc)." >> "$logfile"
+  fi
+  rm -f "$out"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# skynetunallow $1=ip removes IOCMON's Skynet whitelist entry for an address, leaving it pending when Skynet is busy
+
+skynetunallow()
+{
+  local out="/tmp/iocmon_skyallow.$$" rc
+  skynetallowhas "$1" || return 0
+  if skynetinstalled; then
+    runlimited 60 "$out" - sh /jffs/scripts/firewall whitelist remove entry "$1"; rc=$?
+  else rc=0; fi
+  awk -F'|' -v ip="$1" '$1 != ip' "$skynetallowfile" > "$skynetallowfile.t" 2>/dev/null; mv -f "$skynetallowfile.t" "$skynetallowfile"
+  if [ "$rc" -eq 0 ]; then
+    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: Removed $1 from Skynet's whitelist (its Allowed entry ended)." >> "$logfile"
+  else
+    echo "$1|pending" >> "$skynetallowfile"
+    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: Skynet did not remove $1 from its whitelist (exit $rc) - retried next cycle." >> "$logfile"
+  fi
+  rm -f "$out"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# skynetunallowall removes every Skynet whitelist entry IOCMON added for an Allowed entry (integration off, reset, uninstall)
+
+skynetunallowall()
+{
+  local out="/tmp/iocmon_skyallow.$$"
+  [ -s "$skynetallowfile" ] || { rm -f "$skynetallowfile"; return 0; }
+  if skynetinstalled; then
+    runlimited 60 "$out" - sh /jffs/scripts/firewall whitelist remove comment "IOCMON Allowed"
+    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: Removed IOCMON's Allowed entries from Skynet's whitelist." >> "$logfile"
+  fi
+  rm -f "$skynetallowfile" "$out"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# allowset $1=list $2=value $3=1|7|always|off [$4=quiet] sets an entry's Allowed state, saves, and describes what was done in allowmsg
+
+allowset()
+{
+  local l="$1" v="$2" how="$3" was now exp lf="$logfile"
+  allowmsg=""
+  [ "$4" = "quiet" ] && lf="/dev/null"
+  was="$(allowstate "$l" "$v")"
+  case "$how" in
+    1|7)
+      now="$(date +%s)"; exp=$((now + how * 86400))
+      allowdroptimed "$l" "$v"
+      [ "$was" = "always" ] && { excdelentry "$l" "$v"; saveconfig; }
+      printf '%s|%s|%s|%s\n' "$l" "$exp" "$(date +'%b %d %Y %X')" "$v" >> "$allowfile"
+      allowmsg="$v is Allowed for $how day(s), until $(allowwhen "$exp"). After that it is checked normally again."
+      echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: Allowed $v ($(webexclabel "$l")) for $how day(s), until $(allowwhen "$exp")." >> "$lf"
+      [ "$l" = "ip" ] && skynetallow "$v" ;;
+    always)
+      allowdroptimed "$l" "$v"
+      [ "$was" = "always" ] || { excaddentry "$l" "$v"; saveconfig; }
+      allowmsg="$v is Allowed always (added to the $(webexclabel "$l")). Switch it off at any time to undo."
+      echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: Allowed $v ($(webexclabel "$l")) always." >> "$lf"
+      [ "$l" = "ip" ] && skynetallow "$v" ;;
+    off)
+      allowdroptimed "$l" "$v"
+      [ "$was" = "always" ] && { excdelentry "$l" "$v"; saveconfig; }
+      allowmsg="$v is no longer Allowed and is checked normally again."
+      echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: Stopped allowing $v ($(webexclabel "$l"))." >> "$lf"
+      if [ "$l" = "ip" ] && skynetallowhas "$v"; then
+        skynetunallow "$v"
+        if [ "$was" = "always" ]; then
+          ( sh "$apppath" -skynetsync >/dev/null 2>&1 & )
+          allowmsg="$allowmsg Skynet is re-importing IOCMON's list now, so it is blocked again within about 2 minutes."
+        else
+          allowmsg="$allowmsg Skynet blocks it again now."
+        fi
+      fi ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# allowexpire ends timed Allowed entries whose time is up and retries Skynet whitelist removals that were pending
+
+allowexpire()
+{
+  local now l e a v ip
+  [ -s "$allowfile" ] || [ -s "$skynetallowfile" ] || return 0
+  now="$(date +%s)"
+  if [ -s "$allowfile" ]; then
+    awk -F'|' -v now="$now" '$2 + 0 <= now + 0' "$allowfile" > "$allowfile.x"
+    if [ -s "$allowfile.x" ]; then
+      awk -F'|' -v now="$now" '$2 + 0 > now + 0' "$allowfile" > "$allowfile.t"; mv -f "$allowfile.t" "$allowfile"
+      while IFS='|' read -r l e a v; do
+        [ -z "$l" ] && continue
+        echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: The Allowed time for $v ($(webexclabel "$l")) has ended; it is checked normally again." >> "$logfile"
+        [ "$l" = "ip" ] && ! webexcin ip "$v" && skynetunallow "$v"
+      done < "$allowfile.x"
+    fi
+    rm -f "$allowfile.x"
+  fi
+  if grep -q '|pending$' "$skynetallowfile" 2>/dev/null; then
+    for ip in $(grep '|pending$' "$skynetallowfile" | cut -d'|' -f1); do skynetunallow "$ip"; done
+  fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# vallowpick $1=list $2=value asks for 1 day, 7 days, always or off for one entry, applies it, and shows what was done
+
+vallowpick()
+{
+  local st sel
+  st="$(allowstate "$1" "$2")"
+  echo ""
+  echo -e "${CGreen}$2${CClear} is now $(allowtag "$1" "$2"). Allow it for:"
+  echo -e "  ${CGreen}1${CClear} = 1 day    ${CGreen}7${CClear} = 7 days    ${CGreen}a${CClear} = Always$([ "$st" != "off" ] && echo "    ${CGreen}o${CClear} = Off (stop allowing it)")"
+  echo -e "  Only allow sites and items you trust."
+  read -p "Please select? (1, 7, a$([ "$st" != "off" ] && echo ", o"), blank to cancel): " sel
+  case "$sel" in
+    1) allowset "$1" "$2" 1 ;;
+    7) allowset "$1" "$2" 7 ;;
+    [Aa]) allowset "$1" "$2" always ;;
+    [Oo]) [ "$st" != "off" ] && allowset "$1" "$2" off ;;
+    *) return ;;
+  esac
+  [ -n "$allowmsg" ] && { echo ""; echo -e "${CGreen}$allowmsg${CClear}"; echo ""; read -rsp $'Press any key to continue...\n' -n1 key; }
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# vallowlist lists the timed (1 or 7 day) Allowed entries with their time left, to change or end one early
+
+vallowlist()
+{
+  local n l e a v sel pick now
+  while true; do
+    [ "$exitallmenus" -eq 1 ] && break
+    clear
+    echo -en "${InvGreen} ${InvDkGray}${CWhite} "; padright "${advsettingsmenunum}.1.10 Allowed Items with a Time Limit" 136; echo -e "${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+    echo -e "${InvGreen} ${CClear} Items you marked Allowed for 1 or 7 days, with the time left. When the time is up, each one is checked normally again (an address${CClear}"
+    echo -e "${InvGreen} ${CClear} Skynet blocked is blocked again). Choose a number to change or end one early. Items Allowed always are in their exception lists.${CClear}"
+    echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+    n=0; now="$(date +%s)"
+    if [ -s "$allowfile" ]; then
+      while IFS='|' read -r l e a v; do
+        [ -z "$l" ] && continue
+        [ "$e" -gt "$now" ] 2>/dev/null || continue
+        n=$((n + 1))
+        echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}$(printf '(%2d)' "$n")${CClear} ${CYellow}[Allowed: $(allowleft "$e")]${CClear} $(padright "$(webexclabel "$l")" 20) $(phshort "$v" 90)"
+      done < "$allowfile"
+    fi
+    [ "$n" -eq 0 ] && echo -e "${InvGreen} ${CClear} No items are Allowed with a time limit.${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( e)${CClear} : Return to Alerting & Notifications${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+    echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
+    echo ""
+    if [ "$n" -gt 0 ]; then read -p "Please select? (1-$n, e=Exit): " sel; else read -p "Please select? (e=Exit): " sel; fi
+    case "$sel" in
+      [Ee]) break ;;
+      [Ee]!) exitallmenus=1; break ;;
+      ''|*[!0-9]*) ;;
+      *) pick="$(awk -F'|' -v now="$now" -v k="$sel" '$2 + 0 > now + 0 && ++i == k { print; exit }' "$allowfile" 2>/dev/null)"
+         [ -n "$pick" ] && { l="${pick%%|*}"; v="$pick"; v="${v#*|}"; v="${v#*|}"; v="${v#*|}"; vallowpick "$l" "$v"; } ;;
+    esac
+  done
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
 # webpublishexceptions writes exceptions.htm (code|list|on|critical|value) from the lists in iocmon.cfg, not this process's copy
 
 webpublishexceptions()
@@ -11605,11 +12587,11 @@ webpublishexceptions()
   [ -d "$webuidir" ] || return
   (
     [ -f "$config" ] && . "$config"
-    { [ -n "$stateroot" ] && logall "$stateroot/ioc_alerts.log"; webexclistlines; } | awk -v m=cand "$webexcawk" > "$tmp.c"
+    { [ -n "$stateroot" ] && logall "$stateroot/ioc_alerts.log"; webexcextralines; webexclistlines; } | awk -v m=cand "$webexcawk" > "$tmp.c"
     {
       echo "iocmon=1"
       while IFS='|' read -r tok list crit val; do
-        on=0; webexcin "$list" "$val" && on=1
+        on="$(allowstate "$list" "$val")"; case "$on" in always) on=1 ;; off) on=0 ;; esac
         if [ "$list" = "ip" ]; then
           printf '%s|%s|%s|%s|%s|%s\n' "$tok" "$list" "$on" "$crit" "$val" "$(ipnoteget "$val")"
         else
@@ -11642,16 +12624,16 @@ webexclock()
 
 webexception()
 {
-  local mode="$1" tok="$2" rec n list val label w x kept="" nl
+  local mode="$1" tok="$2" rec n list val label nl how was
   nl="$(printf '\nx')"; nl="${nl%x}"
   resolvestateroot
-  rec="$({ [ -n "$stateroot" ] && logall "$stateroot/ioc_alerts.log"; [ "$mode" = "off" ] && webexclistlines; } | awk -v m=cand "$webexcawk" | grep "^$tok|")"
+  rec="$({ [ -n "$stateroot" ] && logall "$stateroot/ioc_alerts.log"; webexcextralines; [ "$mode" = "off" ] && webexclistlines; } | awk -v m=cand "$webexcawk" | grep "^$tok|")"
   n="$(printf '%s' "$rec" | grep -c .)"
   if [ "$n" -ne 1 ]; then webuilog "WARNING" "Ignored a web interface exception change: the item is no longer in the log or the list."; return; fi
   list="$(printf '%s' "$rec" | cut -d'|' -f2)"
   val="$(printf '%s' "$rec" | cut -d'|' -f4-)"
   label="$(webexclabel "$list")"
-  if [ "$mode" = "on" ]; then
+  if [ "$mode" != "off" ]; then
     case "$list" in
       dns) validdomainentry "$val" || { webuilog "WARNING" "Not added to $label from the web interface: not a plain domain name."; return; } ;;
       ip) validipcidr "$val" || { webuilog "WARNING" "Not added to $label from the web interface: not an IPv4 address."; return; } ;;
@@ -11663,41 +12645,17 @@ webexception()
   fi
   webexclock || { webuilog "WARNING" "Web interface exception change skipped: another change is still being saved."; return; }
   [ -f "$config" ] && . "$config"
-  if [ "$mode" = "on" ]; then
-    if webexcin "$list" "$val"; then rm -rf "$webexclockdir"; webpublishexceptions; return; fi
-    case "$list" in
-      dns) dnsexceptions="${dnsexceptions:+$dnsexceptions }$val" ;;
-      ip) ipexceptions="${ipexceptions:+$ipexceptions }$val" ;;
-      file) fsexcludefiles="${fsexcludefiles:+$fsexcludefiles }$val" ;;
-      cron) if [ -z "$cronexceptions" ]; then cronexceptions="$val"; else cronexceptions="$cronexceptions$nl$val"; fi ;;
-    esac
-  else
-    case "$list" in
-      dns|ip|file)
-        eval "w=\"\$$(case "$list" in dns) echo dnsexceptions ;; ip) echo ipexceptions ;; *) echo fsexcludefiles ;; esac)\""
-        while IFS= read -r x; do
-          [ -n "$x" ] && [ "$x" != "$val" ] && kept="${kept:+$kept }$x"
-        done <<EOF
-$(echo "$w" | tr ' ' '\n')
-EOF
-        case "$list" in dns) dnsexceptions="$kept" ;; ip) ipexceptions="$kept" ;; *) fsexcludefiles="$kept" ;; esac ;;
-      cron)
-        val="$(cronmatchkey "$val")"
-        while IFS= read -r w; do
-          [ -z "$w" ] && continue
-          [ "$(cronmatchkey "$w")" = "$val" ] && continue
-          if [ -z "$kept" ]; then kept="$w"; else kept="$kept$nl$w"; fi
-        done <<EOF
-$cronexceptions
-EOF
-        cronexceptions="$kept"
-        val="$(printf '%s' "$rec" | cut -d'|' -f4-)" ;;
-    esac
-  fi
-  saveconfig
+  case "$mode" in on) how="always" ;; off) how="off" ;; *) how="$mode" ;; esac
+  was="$(allowstate "$list" "$val")"
+  if [ "$how" = "always" ] && [ "$was" = "always" ]; then rm -rf "$webexclockdir"; webpublishexceptions; return; fi
+  allowset "$list" "$val" "$how" quiet
   rm -rf "$webexclockdir"
-  if [ "$mode" = "on" ]; then webuilog "INFO" "Added $val to $label from the web interface."
-  else webuilog "INFO" "Removed $val from $label from the web interface."; fi
+  case "$how" in
+    always) webuilog "INFO" "Added $val to $label from the web interface." ;;
+    off) if [ "$was" = "always" ]; then webuilog "INFO" "Removed $val from $label from the web interface."; else webuilog "INFO" "Stopped allowing $val from the web interface."; fi ;;
+    *) webuilog "INFO" "Allowed $val ($label) for $how day(s) from the web interface." ;;
+  esac
+  case "$allowmsg" in *Skynet*) webuilog "INFO" "${allowmsg#*. }" ;; esac
   webpublishexceptions
 }
 
@@ -12106,6 +13064,8 @@ webaction()
     iocmonclearioc|iocmoncleardropbear|iocmonclearhash|iocmonclearreputation) webclearlog "${1#iocmonclear}"; return ;;
     iocmonexcon_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) webexception on "${1#iocmonexcon_}"; return ;;
     iocmonexcoff_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) webexception off "${1#iocmonexcoff_}"; return ;;
+    iocmonallow1_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) webexception 1 "${1#iocmonallow1_}"; return ;;
+    iocmonallow7_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) webexception 7 "${1#iocmonallow7_}"; return ;;
     iocmonfeeds) webjobaction="feeds" ;;
     iocmonscan) webjobaction="scan" ;;
     iocmonsimulate) webjobaction="simulate" ;;
@@ -12161,6 +13121,8 @@ vresetdefaults()
       [ "$dnsforcefilelog" -eq 1 ] && disablednsfilelogging
     fi
     [ "$enableskynetimport" -eq 1 ] && removeskynetimports
+    skynetunallowall
+    rm -f "$allowfile"
     [ "$enablewebui" -eq 1 ] && webuiremove
     [ "$logfile" != "$jffslogfile" ] && relocatelogfile "$jffslogfile"
     rm -f "$config"
@@ -12668,11 +13630,13 @@ vuninstall()
       [ "$dnsforcefilelog" -eq 1 ] && disablednsfilelogging
     fi
     [ "$enableskynetimport" -eq 1 ] && removeskynetimports
+    skynetunallowall
     [ "$enablewebui" -eq 1 ] && webuiremove
     echo -e "${CGreen}Removing scheduled cron jobs...${CClear}"
     $timeoutcmd$timeoutsec cru d IOCMONUpdate >/dev/null 2>&1
     $timeoutcmd$timeoutsec cru d IOCMONFeeds >/dev/null 2>&1
     $timeoutcmd$timeoutsec cru d IOCMONFsIntegrity >/dev/null 2>&1
+    $timeoutcmd$timeoutsec cru d IOCMONSummary >/dev/null 2>&1
 
     if [ -f /jffs/scripts/services-start ]; then
       sed -i '/# iocmon-cron/d' /jffs/scripts/services-start
@@ -12733,6 +13697,7 @@ conntrackchecked=0; conntracklastcheck=""
 dnschecked=0; dnslastcheck=""
 authchecked=0; authlastcheck=""
 alertviewmode="ioc"
+iocmoreshown=0
 dnsnummapfile="/tmp/iocmon_dns_nummap.$$"
 abuseipdbcyclefile="/tmp/iocmon_aipdb_cycle.$$"
 dnsoffsetcache=""; dnsanchorcache=""; authsyncsig=""; authlastlinecount=0
@@ -12777,7 +13742,7 @@ if [ "$2" == "-now" ]; then
 fi
 
 # Check and see if an invalid commandline option is being used
-if [ "$1" == "-h" ] || [ "$1" == "-help" ] || [ "$1" == "-setup" ] || [ "$1" == "-noswitch" ] || [ "$1" == "-autoupdate" ] || [ "$1" == "-email" ] || [ "$1" == "-screen" ] || [ "$1" == "-updatefeeds" ] || [ "$1" == "-fsintegrity" ] || [ "$1" == "-webmount" ] || [ "$1" == "-webaction" ] || [ "$1" == "-tvsample" ]; then
+if [ "$1" == "-h" ] || [ "$1" == "-help" ] || [ "$1" == "-setup" ] || [ "$1" == "-noswitch" ] || [ "$1" == "-autoupdate" ] || [ "$1" == "-email" ] || [ "$1" == "-screen" ] || [ "$1" == "-updatefeeds" ] || [ "$1" == "-fsintegrity" ] || [ "$1" == "-webmount" ] || [ "$1" == "-webaction" ] || [ "$1" == "-tvsample" ] || [ "$1" == "-summary" ] || [ "$1" == "-skynetsync" ]; then
     clear
 else
     clear
@@ -12803,6 +13768,7 @@ if [ "$1" == "-h" ] || [ "$1" == "-help" ]; then
   echo "iocmon -screen [-now]"
   echo "iocmon -updatefeeds"
   echo "iocmon -fsintegrity"
+  echo "iocmon -summary"
   echo ""
   echo " -h | -help (this output)"
   echo " -setup (displays the configuration menu)"
@@ -12811,6 +13777,7 @@ if [ "$1" == "-h" ] || [ "$1" == "-help" ]; then
   echo " -screen -now (as above, but skips the launch countdown)"
   echo " -updatefeeds (cron-callable: refreshes IoC feeds once and exits)"
   echo " -fsintegrity (cron-callable: runs one filesystem-integrity + cron-baseline check and exits)"
+  echo " -summary (cron-callable: sends the daily summary email if it is due and not yet sent today)"
   echo ""
   echo -e "${CClear}"
   exit 0
@@ -12876,7 +13843,21 @@ if [ "$1" == "-updatefeeds" ]; then
     resolvelogfile
     checkfeedupdate
     checklogrotate
+    allowexpire
     drivenotifyflush
+    exit 0
+fi
+
+# Check to see if Skynet should get IOCMON's list again now, after an "Allowed: Always" address was switched back off
+if [ "$1" == "-skynetsync" ]; then
+    [ -f "$config" ] || exit 0
+    exec >/dev/null 2>&1
+    . "$config"
+    resolvelogfile
+    feedslock || exit 0
+    resolvefeedsroot
+    [ -n "$feedsroot" ] && syncskynetimport force
+    feedsunlock
     exit 0
 fi
 
@@ -12913,6 +13894,18 @@ if [ "$1" == "-webaction" ]; then
     exit 0
 fi
 
+# Check to see if the daily summary email is being called (cron-callable via IOCMONSummary -summary)
+if [ "$1" == "-summary" ]; then
+    if [ ! -f "$config" ]; then
+      echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: -summary skipped - IOCMON has not completed initial setup yet." >> "$logfile"
+      exit 1
+    fi
+    . "$config"
+    resolvelogfile
+    dailysummarysend
+    exit 0
+fi
+
 # Check to see if a one-shot filesystem-integrity check is being called (cron-callable via IOCMONF -fsintegrity)
 if [ "$1" == "-fsintegrity" ]; then
     if [ ! -f "$config" ]; then
@@ -12923,6 +13916,7 @@ if [ "$1" == "-fsintegrity" ]; then
     resolvelogfile
     fsintegritycheck
     flushemailbatch
+    allowexpire
     drivenotifyflush
     exit 0
 fi
@@ -13298,7 +14292,8 @@ renderdashboard()
       echo -e "${InvGreen} ${CClear}   ${CDkGray}No files have been checked against the malware-hash feed yet.${CClear}"
     fi
   else
-    echo -e "${InvGreen} ${CClear} ${CWhite}Recent IoC Detections${CClear} (Press [${CGreen}Z${CClear}] Add DNS Exceptions, Logs: [${CGreen}V${CClear}] Full, [${CGreen}D${CClear}] Dropbear, [${CGreen}H${CClear}] Hash, [${CGreen}U${CClear}] Reputation, [${CGreen}N${CClear}] OTX Rpt, [${CGreen}R${CClear}] Clear Log)"
+    echo -e "${InvGreen} ${CClear} ${CWhite}Recent IoC Detections${CClear} (Press [${CGreen}Z${CClear}] Add DNS Exceptions, Logs: [${CGreen}V${CClear}] Full, [${CGreen}D${CClear}] Dropbear, [${CGreen}H${CClear}] Hash, [${CGreen}U${CClear}] Reputation, [${CGreen}R${CClear}] Clear Log, [${CGreen}M${CClear}] More...)"
+    [ "${iocmoreshown:-0}" -eq 1 ] && echo -e "${InvGreen} ${CClear}                       ([${CGreen}N${CClear}] OTX Rpt, [${CGreen}S${CClear}] Skynet Recents)"
     if [ -n "$stateroot" ] && [ -n "$(logtail "$stateroot/ioc_alerts.log" 1)" ]; then
       : > "$dnsnummapfile"
       dnsnum=0
@@ -13363,6 +14358,8 @@ while true; do
     missing) echo -e "  ${CRed}* ERROR: The external drive (label=$extdrivelabel) is not mounted - feed matching, feed updates, scans and alert history paused${CClear}" ;;
   esac
   drivenotifyflush
+  allowexpire
+  dailysummarysend
   checkfeedupdate
   geoipupdate cycle
   checklogrotate
@@ -13372,6 +14369,7 @@ while true; do
   scanbulletprinted=0
 
   checkconntrack
+  skynetblockscan
   if [ "$enableconntrackwatch" -eq 1 ]; then
     blanklineguard
     echo -e "  ${CGreen}*${CClear} Evaluated ${CGreen}${conntrackchecked}${CClear} active connection(s) against known-malicious IP feeds"
@@ -13470,8 +14468,8 @@ done
 
 exit 0
 
-#Signed: 2026-11-27 17:36:44 UTC (v2.1.3)
+#Signed: 2026-11-29 18:54:49 UTC (v2.1.5)
 #-----BEGIN SIGNATURE-----
-#MEYCIQDDooX8cHnBItMjRr1oNk0aYdCCCDW7wu4+5tgBXjqHPQIhAK3QaSZzv95q
-#/QTQxfA6H5bjOBikLWUGqg4bddWXsD7r
+#MEYCIQDWG2TgGusZ3G0CX1MCL8s3n81YDQVMrak7gBI2ys7p8AIhAIlcI82FQfyU
+#FPlUptFkpviOSA2IsL8eaSl5AWTEgd/Q
 #-----END SIGNATURE-----
