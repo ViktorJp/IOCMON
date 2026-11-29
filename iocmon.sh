@@ -1,7 +1,7 @@
 #!/bin/sh
 # ============================================================================================================================
 # iocmon.sh - Asus-Merlin Firmware Security-Intelligence Monitor
-# Version: 2.1.5
+# Version: 2.1.6
 # Sibling to BACKUPMON, STUNMON, TAILMON, VPNMON-R3, RTRMON, KILLMON, ECLIPSEMON, WXMON and PWRMON
 # Last Updated: 2026-Nov-29
 # ============================================================================================================================
@@ -133,7 +133,7 @@ doScriptUpdateFromAMTM=true
 
 # -------------------------------------------------------------------------------------------------------------------------
 # Static Variables - please do not change
-version="2.1.5"
+version="2.1.6"
 apppath="/jffs/scripts/iocmon.sh"  # this script's own deployed path
 addonsdir="/jffs/addons/iocmon.d"  # JFFS-side control/config directory
 config="/jffs/addons/iocmon.d/iocmon.cfg"  # persisted key=value config file
@@ -157,7 +157,7 @@ seenalertsramfile="/tmp/iocmon_seen_alerts.db"  # alert dedup records kept in RA
 skynetimportlimit=900  # seconds a Skynet import may run before IOCMON stops it
 skynetremovelimit=180  # seconds one Skynet rule removal may run before IOCMON stops it
 feedslockwarnmins=60  # minutes after which a skipped refresh logs the running one as possibly stuck
-webuiversion="1.6.9"  # web interface page version this script expects
+webuiversion="1.7.0"  # web interface page version this script expects
 webuirecentdays=14  # days of each log published for the page's normal view
 webuirecentrows=2000  # most rows of each log published for the normal view
 webuifullrows=20000  # most rows loaded by Full History
@@ -3114,23 +3114,23 @@ vadvancedalerting()
     echo -e "${InvGreen} ${CClear} above item 5. Items 6-9 choose between an email right away and one daily summary email; the Mode of Operation sets them for you.${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo -e "${InvGreen} ${CClear}"
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(1)${CClear} : "; padright "Send an AMTM email whenever a real IOC detection fires" 68; echo -e ": $(booleantoyesno "$enablealertemail")"
-    menurow "(2)" "Maximum alert emails per hour (0 = unlimited)" "${CGreen}$ratelimit${CClear}" 68 "$enablealertemail"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 1)${CClear} : "; padright "Send an AMTM email whenever a real IOC detection fires" 67; echo -e ": $(booleantoyesno "$enablealertemail")"
+    menurow "( 2)" "Maximum alert emails per hour (0 = unlimited)" "${CGreen}$ratelimit${CClear}" 67 "$enablealertemail"
     if [ "$alertbanneratbottom" -eq 1 ]; then bannerposdisp="Bottom"; else bannerposdisp="Top"; fi
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(3)${CClear} : "; padright "SECURITY ALERT banner screen position (Top/Bottom)" 68; echo -e ": ${CGreen}${bannerposdisp}${CClear}"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 3)${CClear} : "; padright "SECURITY ALERT banner screen position (Top/Bottom)" 67; echo -e ": ${CGreen}${bannerposdisp}${CClear}"
     migratealertlevel
     if [ "$alertlevel" = "critical" ]; then alertleveldisp="Critical Only"; else alertleveldisp="All Alerts"; fi
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(4)${CClear} : "; padright "Alert level for the banner and email (All Alerts/Critical Only)" 68; echo -e ": ${CGreen}${alertleveldisp}${CClear}"
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(5)${CClear} : "; padright "AbuseIPDB score that makes a DNS match Critical (1-100)" 68; echo -e ": ${CGreen}${dnsescalatescore}%${CClear}"
-    menurow "(6)" "Alert emails (Right away / Daily summary, urgent ones right away)" "${CGreen}$(modevaluetext alertemaildelivery "$alertemaildelivery")${CClear}" 68 "$enablealertemail"
-    menurow "(7)" "Daily summary email of the last 24 hours' detections" "$(booleantoyesno "$dailysummary")" 68 "$enablealertemail"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 4)${CClear} : "; padright "Alert level for the banner and email (All Alerts/Critical Only)" 67; echo -e ": ${CGreen}${alertleveldisp}${CClear}"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 5)${CClear} : "; padright "AbuseIPDB score that makes a DNS match Critical (1-100)" 67; echo -e ": ${CGreen}${dnsescalatescore}%${CClear}"
+    menurow "( 6)" "Alert emails (Right away / Daily summary, urgent ones right away)" "${CGreen}$(modevaluetext alertemaildelivery "$alertemaildelivery")${CClear}" 67 "$enablealertemail"
+    menurow "( 7)" "Daily summary email of the last 24 hours' detections" "$(booleantoyesno "$dailysummary")" 67 "$enablealertemail"
     summaryon=0; [ "$enablealertemail" -eq 1 ] && [ "$dailysummary" -eq 1 ] && summaryon=1
-    menurow "(8)" "  Also send the summary on days with nothing found" "$(booleantoyesno "$summaryallclear")" 68 "$summaryon"
-    menurow "(9)" "  Time of day the summary is sent (24-hour clock)" "${CGreen}$(printf '%02d' "$summaryhrs"):$(printf '%02d' "$summarymin")${CClear}" 68 "$summaryon"
+    menurow "( 8)" "  Also send the summary on days with nothing found" "$(booleantoyesno "$summaryallclear")" 67 "$summaryon"
+    menurow "( 9)" "  Time of day the summary is sent (24-hour clock)" "${CGreen}$(printf '%02d' "$summaryhrs"):$(printf '%02d' "$summarymin")${CClear}" 67 "$summaryon"
     allowcount=0; [ -s "$allowfile" ] && allowcount="$(awk -F'|' -v now="$(date +%s)" '$2 + 0 > now + 0' "$allowfile" | wc -l | tr -d ' ')"
     menurow "(10)" "Items Allowed for 1 or 7 days - view, change or end early" "${CGreen}${allowcount}${CClear}" 67
-    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite} | ${CClear}"
-    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(e)${CClear} : Return to Advanced Settings${CClear}"
+    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}  | ${CClear}"
+    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( e)${CClear} : Return to Advanced Settings${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo ""
@@ -14468,8 +14468,8 @@ done
 
 exit 0
 
-#Signed: 2026-11-29 18:54:49 UTC (v2.1.5)
+#Signed: 2026-11-29 21:04:20 UTC (v2.1.6)
 #-----BEGIN SIGNATURE-----
-#MEYCIQDWG2TgGusZ3G0CX1MCL8s3n81YDQVMrak7gBI2ys7p8AIhAIlcI82FQfyU
-#FPlUptFkpviOSA2IsL8eaSl5AWTEgd/Q
+#MEQCIEZfwY3FbrJxzhi52L+abTyCybNy22dcEYsjhOpQj2clAiBT8qKrw5QrblSj
+#JirjTsxI5ZwKVdAj8ywPBgd8vxa8gw==
 #-----END SIGNATURE-----
