@@ -1,7 +1,7 @@
 #!/bin/sh
 # ============================================================================================================================
 # iocmon.sh - Asus-Merlin Firmware Security-Intelligence Monitor
-# Version: 2.1.6
+# Version: 2.1.7
 # Sibling to BACKUPMON, STUNMON, TAILMON, VPNMON-R3, RTRMON, KILLMON, ECLIPSEMON, WXMON and PWRMON
 # Last Updated: 2026-Nov-29
 # ============================================================================================================================
@@ -133,7 +133,7 @@ doScriptUpdateFromAMTM=true
 
 # -------------------------------------------------------------------------------------------------------------------------
 # Static Variables - please do not change
-version="2.1.6"
+version="2.1.7"
 apppath="/jffs/scripts/iocmon.sh"  # this script's own deployed path
 addonsdir="/jffs/addons/iocmon.d"  # JFFS-side control/config directory
 config="/jffs/addons/iocmon.d/iocmon.cfg"  # persisted key=value config file
@@ -337,6 +337,7 @@ alertbanneratbottom=0           # 0 = SECURITY ALERT banner at top of screen (de
 alertlevel=""                   # "all" = banner/email for every alert, "critical" = only Critical ones; blank = migrate from alertfeedonly
 alertfeedonly=0                 # legacy key from before alertlevel, read once by migratealertlevel and no longer saved
 dnsescalatescore=75             # a DNS feed match becomes Critical when AbuseIPDB scores its reply IP at or above this (1-100)
+opmodelast=""                   # last Mode of Operation recorded (quiet/balanced/analyst/enthusiast), to log a change once
 alertemaildelivery="now"        # now = alert emails right away, summary = the daily summary only (urgent kinds still right away)
 dailysummary=0                  # 1 = email a daily summary of the last 24 hours' detections
 summaryallclear=0               # 1 = also send the daily summary on days with nothing found
@@ -1586,6 +1587,7 @@ saveconfig()
   excmergedisk
   migratealertlevel
   ipnoteprune
+  modetrack
   { echo 'timerloop='$timerloop
     echo 'feedupdatehrs='$feedupdatehrs
     echo 'fsintegrityhrs='$fsintegrityhrs
@@ -1674,6 +1676,7 @@ saveconfig()
     echo 'alertlevel="'"$alertlevel"'"'
     echo 'dnsescalatescore='$dnsescalatescore
     echo 'alertemaildelivery="'"$alertemaildelivery"'"'
+    echo 'opmodelast="'"$opmodelast"'"'
     echo 'dailysummary='$dailysummary
     echo 'summaryallclear='$summaryallclear
     echo 'summaryhrs='$summaryhrs
@@ -2192,7 +2195,20 @@ modewant()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# modecurrent prints the Mode of Operation the current settings match: quiet, balanced, analyst, or custom
+# modereqs $1=quiet|balanced|analyst prints the "setting value" lines the current settings must have to be in that mode
+
+modereqs()
+{
+  if [ "$1" = "quiet" ]; then
+    modewant quiet | grep -vE '^(enableskynetimport|skynetimportscope|skynetimportqfeeds) '
+    skynetinstalled && [ "$enableskynetimport" = "1" ] && printf '%s\n' "skynetimportscope high" "skynetimportqfeeds 0"
+  else
+    modewant "$1"
+  fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modecurrent prints the Mode of Operation the current settings match: quiet, balanced, analyst, or enthusiast
 
 modecurrent()
 {
@@ -2204,15 +2220,47 @@ modecurrent()
       eval "cur=\"\$$k\""
       [ "$cur" = "$v" ] || { ok=0; break; }
     done <<EOF
-$(modewant "$m")
+$(modereqs "$m")
 EOF
     [ "$ok" -eq 1 ] && { echo "$m"; return; }
   done
-  echo "custom"
+  echo "enthusiast"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# modename $1=quiet|balanced|analyst|custom prints the mode's display name
+# modereason $1=old mode $2=new mode prints why the mode changed, for the log line
+
+modereason()
+{
+  local k v cur list=""
+  if [ "$modechosen" = "1" ]; then echo "chosen in the Configuration Menu"; return; fi
+  if [ "$2" != "enthusiast" ]; then echo "settings now match $(modename "$2")"; return; fi
+  while read -r k v; do
+    [ -z "$k" ] && continue
+    eval "cur=\"\$$k\""
+    [ "$cur" = "$v" ] || list="${list:+$list, }$(modesettingtext "$k") changed to $(modevaluetext "$k" "$cur")"
+  done <<EOF
+$(modereqs "$1")
+EOF
+  echo "${list:-settings changed by hand}"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modetrack records the current mode in opmodelast and logs one INFO line when it differs from the last one recorded
+
+modetrack()
+{
+  local now
+  now="$(modecurrent)"
+  if [ -n "$opmodelast" ] && [ "$now" != "$opmodelast" ]; then
+    case "$opmodelast" in quiet|balanced|analyst|enthusiast) ;; *) opmodelast="$now"; return ;; esac
+    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: Mode of Operation changed from $(modename "$opmodelast") to $(modename "$now") ($(modereason "$opmodelast" "$now"))." >> "$logfile"
+  fi
+  opmodelast="$now"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# modename $1=quiet|balanced|analyst|enthusiast prints the mode's display name
 
 modename()
 {
@@ -2220,7 +2268,7 @@ modename()
     quiet) echo "Quiet Mode" ;;
     balanced) echo "Balanced Mode" ;;
     analyst) echo "Security Analyst Mode" ;;
-    *) echo "Custom" ;;
+    *) echo "Security Enthusiast Mode" ;;
   esac
 }
 
@@ -2389,7 +2437,7 @@ vmodeselect()
   dnsfrom="$enablednswatch"
   modeapply "$m" "$chg"
   dnsto="$enablednswatch"
-  saveconfig
+  modechosen=1; saveconfig; modechosen=0
   [ "$dnsfrom" != "$dnsto" ] && modednswatch "$dnsto"
   echo -e "${CGreen}$(modename "$m") applied: $(wc -l < "$chg" | tr -d ' ') setting(s) changed.${CClear}"
   rm -f "$chg" "$same"
@@ -2412,12 +2460,12 @@ vsetup()
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo -e "${InvGreen} ${CClear}"
     curmode="$(modecurrent)"
-    if [ "$curmode" = "custom" ]; then modehead="[Choose your Mode of Operation]   Current: Custom (settings changed by hand)"; else modehead="[Choose your Mode of Operation]"; fi
-    echo -en "${InvGreen} ${CClear}${InvDkGray}${CWhite} "; padright "$modehead" 135; echo -e "${CClear}"
+    echo -en "${InvGreen} ${CClear}${InvDkGray}${CWhite} "; padright "[Choose your Mode of Operation]" 135; echo -e "${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     menurow "( Q)" "Quiet Mode - a daily summary of what was found, urgent findings emailed at once" "$(booleantoyesno "$( [ "$curmode" = quiet ] && echo 1 || echo 0)")" 100
     menurow "( B)" "Balanced Mode - Critical alerts emailed right away, everything else kept in the logs" "$(booleantoyesno "$( [ "$curmode" = balanced ] && echo 1 || echo 0)")" 100
     menurow "( S)" "Security Analyst Mode - every detection on, banner and email for every alert" "$(booleantoyesno "$( [ "$curmode" = analyst ] && echo 1 || echo 0)")" 100
+    echo -en "${InvGreen} ${CClear}        "; padright "Security Enthusiast Mode - custom settings that don't fit any of the categories above" 100; echo -e ": $(booleantoyesno "$( [ "$curmode" = enthusiast ] && echo 1 || echo 0)")"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear}${InvDkGray}${CWhite} [IOCMON Operations]                                                                                                                     ${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
@@ -14360,6 +14408,7 @@ while true; do
   drivenotifyflush
   allowexpire
   dailysummarysend
+  [ "$(modecurrent)" != "$opmodelast" ] && saveconfig >/dev/null 2>&1
   checkfeedupdate
   geoipupdate cycle
   checklogrotate
@@ -14468,8 +14517,8 @@ done
 
 exit 0
 
-#Signed: 2026-11-29 21:04:20 UTC (v2.1.6)
+#Signed: 2026-11-30 00:00:47 UTC (v2.1.7)
 #-----BEGIN SIGNATURE-----
-#MEQCIEZfwY3FbrJxzhi52L+abTyCybNy22dcEYsjhOpQj2clAiBT8qKrw5QrblSj
-#JirjTsxI5ZwKVdAj8ywPBgd8vxa8gw==
+#MEYCIQC/72U3ATaTKoHFrPEr6JG+msAmktqMyzdzpKuGapVbmwIhAJw/BDIO3Tl9
+#Yrm58sAqybDZaCMIvbRqebOJLWwQRFHs
 #-----END SIGNATURE-----
