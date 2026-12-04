@@ -43,6 +43,10 @@ v2.1.7B   - (TBA)
             UI right above the Exceptions. @jksmurf
           - PATCH: Minor display bugs in the terminal and web UI fixed.
           - PATCH: Added the "Security Enthusiast Mode" for anything that falls outside the 3 standard modes.
+          - PATCH: When you switch Q-Feeds on from Configuration Menu item 2, IOCMON now first warns you, and
+            only enables it once you answer y. The warning says Q-Feeds is meant for advanced users. Its lists
+            are much larger and less curated than the core feeds, and include many older shared-hosting and
+            cloud addresses, so you should expect more false positives. @JimbobJay @Slapdaddy
 
 v2.1.0    - (November 22, 2026)
           - PATCH: Implemented checks for Kairos/Astraea authenticity to prevent forks and clones using the
