@@ -1,9 +1,9 @@
 #!/bin/sh
 # ============================================================================================================================
 # iocmon.sh - Asus-Merlin Firmware Security-Intelligence Monitor
-# Version: 2.1.7
+# Version: 2.2.2
 # Sibling to BACKUPMON, STUNMON, TAILMON, VPNMON-R3, RTRMON, KILLMON, ECLIPSEMON, WXMON and PWRMON
-# Last Updated: 2026-Nov-29
+# Last Updated: 2026-Dec-06
 # ============================================================================================================================
 #
 # Description:
@@ -51,6 +51,7 @@
 #   /jffs/scripts/kairos.sh(.sig), /jffs/scripts/astraea.sh(.sig)       : read only - each add-on is used only while its script passes the author's release signature
 #   /tmp/iocmon_tv/                                                     : Threat View sampler lock, heartbeat and last sample (RAM)
 #   /tmp/iocmon_devnames                                                : LAN address to device name list, from the router's client list (RAM)
+#   /tmp/iocmon_lastscan                                                : when the monitor last finished a scan, shown in the daily summary (RAM)
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/geoip.txt                   : Threat View IPv4 country table built monthly from IPLocate.io (CC BY-SA 4.0)
 #   /tmp/iocmon_addonsig                                                : last Kairos/Astraea signature check results, re-checked when either file changes (RAM)
 #   /jffs/addons/iocmon.d/iocmon.sh.verified                            : last copy of this script that passed its release signature check (restored if an update fails)
@@ -133,10 +134,11 @@ doScriptUpdateFromAMTM=true
 
 # -------------------------------------------------------------------------------------------------------------------------
 # Static Variables - please do not change
-version="2.1.7"
+version="2.2.2"
 apppath="/jffs/scripts/iocmon.sh"  # this script's own deployed path
 addonsdir="/jffs/addons/iocmon.d"  # JFFS-side control/config directory
 config="/jffs/addons/iocmon.d/iocmon.cfg"  # persisted key=value config file
+configendmark="# end of IOCMON config"  # saveconfig's last line; a new copy without it was cut short and never replaces iocmon.cfg
 dlverpath="/jffs/addons/iocmon.d/version.txt"  # stable-track version file
 bverpath="/jffs/addons/iocmon.d/beta.txt"  # beta-track version file
 jffslogfile="/jffs/addons/iocmon.d/iocmon.log"  # default (JFFS) activity log location
@@ -178,6 +180,7 @@ webuiservicesstart="/jffs/scripts/services-start"  # boot hook file
 webuiserviceevent="/jffs/scripts/service-event"  # hook file the page's buttons reach IOCMON through
 webuijoblock="/tmp/iocmon_webjob.lock"  # held while a web job runs, so only one runs at a time
 webexclockdir="/tmp/iocmon_webexc.lock"  # held while a web exception change saves iocmon.cfg
+lastscanfile="/tmp/iocmon_lastscan"  # when the main loop last finished a scan, for the daily summary (RAM, so a reboot clears it)
 tvdir="/tmp/iocmon_tv"  # Threat View sampler's RAM folder: lock, heartbeat, last sample's connections
 tvset="iocmon_tv"  # ipset that records new inbound WAN attempts while Threat View is open
 tvinterval=5  # seconds between Threat View samples
@@ -198,6 +201,7 @@ webuitag="# iocmon-webui"  # tag on our boot hook line
 webuimarker="<!-- IOCMON-WebUI"  # identifies our page in a slot and in a download
 dnslogknownpaths="/opt/var/log/dnsmasq.log /var/log/dnsmasq.log /tmp/dnsmasq.log"  # dnsmasq-only log files tried when auto-detecting the DNS query log
 dnsmaxcatchup=4194304             # at most this many bytes of a DNS log are read when IOCMON has no place in it (first run, place lost)
+dnsreplytailbytes=2097152         # the last this many bytes of a DNS log are searched for reply addresses (about 20,000 dnsmasq lines)
 
 # Repo used for self-update checks.
 iocmonrepostable="https://raw.githubusercontent.com/ViktorJp/IOCMON/main"
@@ -1580,14 +1584,17 @@ ipnoteprune()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# saveconfig writes the current in-memory config out to iocmon.cfg, then sources it back immediately
+# saveconfig writes the in-memory config to a new file and renames it over iocmon.cfg, so no reader sees half a file
 
 saveconfig()
 {
+  local tmpcfg="$config.tmp.$$" f p
   excmergedisk
   migratealertlevel
   ipnoteprune
   modetrack
+  rm -f "$tmpcfg" 2>/dev/null
+  true > "$tmpcfg" 2>/dev/null && chmod 600 "$tmpcfg" 2>/dev/null &&
   { echo 'timerloop='$timerloop
     echo 'feedupdatehrs='$feedupdatehrs
     echo 'fsintegrityhrs='$fsintegrityhrs
@@ -1695,10 +1702,23 @@ saveconfig()
     echo 'otxreportsort="'"$otxreportsort"'"'
     echo 'enablewebui='$enablewebui
     echo 'enableaddonintegration='$enableaddonintegration
-  } > "$config"
-  chmod 600 "$config"
+    echo "$configendmark"
+  } > "$tmpcfg" 2>/dev/null
 
-  echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: IOCMON config has been updated." >> "$logfile"
+  if [ "$(tail -n 1 "$tmpcfg" 2>/dev/null)" = "$configendmark" ] && mv -f "$tmpcfg" "$config" 2>/dev/null; then
+    configsavefailed=0
+    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: IOCMON config has been updated." >> "$logfile"
+  else
+    rm -f "$tmpcfg" 2>/dev/null
+    [ "${configsavefailed:-0}" -eq 1 ] || echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - ERROR: IOCMON config could not be saved (JFFS full or read-only?) - $config was left as it was, so its settings stay in use." >> "$logfile"
+    configsavefailed=1
+  fi
+  # a copy left behind by a process that was stopped mid-save is removed once that process is gone
+  for f in "$config".tmp.*; do
+    p="${f##*.}"
+    case "$p" in ''|*[!0-9]*|"$$") continue ;; esac
+    kill -0 "$p" 2>/dev/null || rm -f "$f"
+  done
 
   if [ -f "$config" ]; then
     . "$config"
@@ -2460,7 +2480,7 @@ vsetup()
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo -e "${InvGreen} ${CClear}"
     curmode="$(modecurrent)"
-    echo -en "${InvGreen} ${CClear}${InvDkGray}${CWhite} "; padright "[Choose your Mode of Operation]" 135; echo -e "${CClear}"
+    echo -en "${InvGreen} ${CClear}${InvDkGray}${CWhite} "; padright "[Choose your Mode of Operation]" 136; echo -e "${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     menurow "( Q)" "Quiet Mode - a daily summary of what was found, urgent findings emailed at once" "$(booleantoyesno "$( [ "$curmode" = quiet ] && echo 1 || echo 0)")" 100
     menurow "( B)" "Balanced Mode - Critical alerts emailed right away, everything else kept in the logs" "$(booleantoyesno "$( [ "$curmode" = balanced ] && echo 1 || echo 0)")" 100
@@ -4779,8 +4799,8 @@ vfeedsources()
       8) echo ""; echo -e "Current: ${CGreen}${feedupdatehrs}${CClear}"
          read -p "New feed refresh interval in hours (>=1, blank to keep current): " val
          [ -n "$val" ] && { validateint "$val" 1 && feedupdatehrs="$val" && feedsaveconfig; } ;;
-      9) if [ "$enableqfeeds" -eq 1 ]; then enableqfeeds=0; qfeedsclearfiles; else enableqfeeds=1; fi
-         feedsaveconfig ;;
+      9) if [ "$enableqfeeds" -eq 1 ]; then enableqfeeds=0; qfeedsclearfiles; feedsaveconfig
+         elif qfeedswarning; then enableqfeeds=1; feedsaveconfig; fi ;;
       10) [ "$enableqfeeds" -eq 1 ] && { echo ""; read -p "Enter Q-Feeds API token (blank to clear): " qfeedsapikey
          if [ -z "$qfeedsapikey" ]; then
            enableqfeeds=0; qfeedsclearfiles
@@ -5184,6 +5204,23 @@ qfeedsclearfiles()
 {
   resolvefeedsroot
   [ -n "$feedsroot" ] && rm -f "$feedsroot/qfeeds_ips.txt" "$feedsroot/qfeeds_domains.txt" "$feedsroot/meta/qfeeds.last"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# qfeedswarning shows the advanced-users notice before Q-Feeds is switched on, and returns 0 only on a y.
+
+qfeedswarning()
+{
+  echo ""
+  echo -e "${CYellow}WARNING: Q-Feeds is meant for advanced users. Its lists are much larger and less curated than the other feeds,${CClear}"
+  echo -e "${CYellow}and they hold many older addresses on shared hosting and cloud providers, so expect more false positives.${CClear}"
+  echo -e "${CYellow}Review its alerts before acting on them, and use the Allowed switch or the exception lists for any that turn out fine.${CClear}"
+  echo ""
+  if promptyn "Switch Q-Feeds on anyway? [y/n]: "; then echo ""; return 0; fi
+  echo ""
+  echo ""
+  echo -e "${CGreen}Q-Feeds was left off.${CClear}"; sleep 2
+  return 1
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -5725,7 +5762,7 @@ skynetblockedrows()
   now="$(date +'%Y %m %d %H %M %S')"
   devnamesrefresh 2>/dev/null
   : > "$replies"
-  [ -n "$dnslogresolved" ] && [ -f "$dnslogresolved" ] && tail -n 20000 "$dnslogresolved" 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if (($i == "reply" || $i == "cached") && $(i + 2) == "is" && $(i + 3) ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print tolower($(i + 1)) "|" $(i + 3) }' >> "$replies"
+  [ -n "$dnslogresolved" ] && [ -f "$dnslogresolved" ] && filetail "$dnslogresolved" "$dnsreplytailbytes" 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if (($i == "reply" || $i == "cached") && $(i + 2) == "is" && $(i + 3) ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print tolower($(i + 1)) "|" $(i + 3) }' >> "$replies"
   for f in "$aghreplyfile" "$tdreplyfile"; do [ -s "$f" ] && tail -n 5000 "$f" >> "$replies"; done
   logall "$stateroot/skynet_blocked.log" | awk -F'|' -v now="$now" -v names="$devnamefile" -v ips="$feedsroot/ips.txt" -v rep="$replies" '
     function dn(y, m, d,    era, yoe, doy) { if (m <= 2) y -= 1; era = int((y >= 0 ? y : y - 399) / 400); yoe = y - era * 400
@@ -6037,14 +6074,14 @@ forcefeeds()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# feedsourcecounts prints a compact abbreviated breakdown, e.g. "tf=5871 sh=1756 fd=1 na=176k uh=2492 qf=231k" (10000+ as Nk).
+# feedsourcecounts prints a compact breakdown, e.g. "tf=5871 sh=1756 fd=1 na=176k uh=2492 qf=231k" (10000+ as Nk); $1=full prints "ThreatFox|5871" lines
 
 feedsourcecounts()
 {
   local f
   for f in "$feedsroot/ips.txt" "$feedsroot/domains.txt" "$feedsroot/hashes.txt"; do
     [ -s "$f" ] && cat "$f"
-  done | awk -F'|' '
+  done | awk -F'|' -v full="$1" '
     {
       n = split($2, srcs, ",")
       for (i = 1; i <= n; i++) {
@@ -6054,11 +6091,16 @@ feedsourcecounts()
         c[s]++
       }
     }
-    function out(k) { if (c[k] >= 10000) printf "%s=%dk ", k, int(c[k] / 1000); else printf "%s=%d ", k, c[k] }
+    function out(k) {
+      if (full == "full") printf "%s|%d\n", (k in nm ? nm[k] : k), c[k]
+      else if (c[k] >= 10000) printf "%s=%dk ", k, int(c[k] / 1000); else printf "%s=%d ", k, c[k]
+    }
+    BEGIN { nm["tf"] = "ThreatFox"; nm["sh"] = "Spamhaus"; nm["fd"] = "Feodo"; nm["na"] = "NetAPI"; nm["uh"] = "URLhaus" }
     END { no = split("tf sh fd na uh", ord, " "); for (i = 1; i <= no; i++) { if (ord[i] in c) out(ord[i]); shown[ord[i]] = 1 } for (k in c) if (!(k in shown)) out(k) }
   '
   local qf
   qf="$(qfeedscount)"
+  if [ "$1" = "full" ]; then [ "$qf" -gt 0 ] && printf 'Q-Feeds|%d\n' "$qf"; return 0; fi
   if [ "$qf" -ge 10000 ]; then printf 'qf=%dk ' "$((qf / 1000))"; elif [ "$qf" -gt 0 ]; then printf 'qf=%d ' "$qf"; fi
 }
 
@@ -6107,7 +6149,7 @@ resolvestateroot()
 
 _DownloadCEMLibraryFile_()
 {
-   local msgStr  retCode
+   local msgStr  retCode  cemtmp
    case "$1" in
         update) msgStr="Updating" ;;
        install) msgStr="Installing" ;;
@@ -6119,20 +6161,27 @@ _DownloadCEMLibraryFile_()
    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: ${msgStr} the shared AMTM email library script file to support email notifications..." >> "$logfile"
 
    mkdir -m 755 -p "$CUSTOM_EMAIL_LIBDir"
-   curl -kLSs --retry 3 --retry-delay 5 --retry-connrefused \
-   "${CEM_LIB_URL}/$CUSTOM_EMAIL_LIBName" -o "$CUSTOM_EMAIL_LIBFile"
+   cemtmp="${CUSTOM_EMAIL_LIBFile}.dl.tmp"
+   rm -f "$cemtmp"
+   curl -LSs --fail --retry 3 --retry-delay 5 --retry-connrefused \
+   "${CEM_LIB_URL}/$CUSTOM_EMAIL_LIBName" -o "$cemtmp"
    curlCode="$?"
 
-   if [ "$curlCode" -eq 0 ] && [ -f "$CUSTOM_EMAIL_LIBFile" ]
+   if [ "$curlCode" -eq 0 ] && [ -s "$cemtmp" ] && grep -q 'CEM_LIB_VERSION' "$cemtmp" && sh -n "$cemtmp" 2>/dev/null && mv -f "$cemtmp" "$CUSTOM_EMAIL_LIBFile"
    then
        retCode=0
        chmod 755 "$CUSTOM_EMAIL_LIBFile"
        . "$CUSTOM_EMAIL_LIBFile"
    else
        retCode=1
+       rm -f "$cemtmp"
        printf "\33[2K\r"
        printf "${CRed}\r[ERROR: Unable to download the shared library script file ($CUSTOM_EMAIL_LIBName).]${CClear}"
-       echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - **ERROR**: Unable to download the shared AMTM email library script file [$CUSTOM_EMAIL_LIBName]." >> "$logfile"
+       if [ "$curlCode" -eq 0 ]; then
+         echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - **ERROR**: The downloaded shared AMTM email library [$CUSTOM_EMAIL_LIBName] failed its checks (empty, no CEM_LIB_VERSION, or a syntax error) - the existing copy was kept." >> "$logfile"
+       else
+         echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - **ERROR**: Unable to download the shared AMTM email library script file [$CUSTOM_EMAIL_LIBName] (curl exit $curlCode) - the existing copy was kept." >> "$logfile"
+       fi
    fi
    return "$retCode"
 }
@@ -6272,6 +6321,19 @@ emaillinkrow()
   local pad=$((12 - ${#1}))
   [ "$pad" -lt 1 ] && pad=1
   printf "<b>%s:</b>%${pad}s<a href=\"%s\">%s</a>\n" "$1" "" "$2" "$2"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# emailcountrows prints "name|count" lines from stdin one per line under "label:", counts right-aligned with commas, $2=total adds a Total row
+
+emailcountrows()
+{
+  awk -F'|' -v l="$1" -v t="$2" '
+    function grp(n,  s) { n = int(n); s = ""; while (n >= 1000) { s = sprintf(",%03d", n % 1000) s; n = int(n / 1000) } return n s }
+    function esc(s) { gsub(/&/, "\\&amp;", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s); return s }
+    function row(name, n) { printf "%s%s%" (22 - length(name)) "s\n", (r++ ? sprintf("%13s", "") : "<b>" esc(l) ":</b>" sprintf("%" (12 - length(l)) "s", "")), esc(name), grp(n) }
+    $1 != "" { row($1, $2); sum += $2 }
+    END { if (t == "total" && r > 1) row("Total", sum) }'
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -6598,20 +6660,19 @@ summaryadvice()
 
 dailysummarybody()
 {
-  local out="$1" ent="/tmp/iocmon_summary.$$" us key sev kind ind src det cnt first last i=0 dev what what2 listed bytype indic ncrit=0 nwarn=0 ninfo=0 mon="not running"
+  local out="$1" ent="/tmp/iocmon_summary.$$" us key sev kind ind src det cnt first last i=0 dev what what2 listed bytype indic ncrit=0 nwarn=0 ninfo=0
   us="$(printf '\037')"
   resolvestateroot; resolvefeedsroot
   summaryentries "$ent"
   summarycount="$(wc -l < "$ent" | tr -d ' ')"
   bytype="$(awk -F"$us" '{ n[$3] += $7 } END {
-    split("conntrack connections dns DNS-lookups auth login-attempts fsintegrity file-changes nvram setting-changes cron scheduled-tasks firewall firewall-rules simulated tests", w, " ")
-    for (i = 1; i < 18; i += 2) lab[w[i]] = w[i + 1]
-    for (k in n) { l = (k in lab ? lab[k] : k); gsub(/-/, " ", l); printf "%s%s %d", (o++ ? ", " : ""), l, n[k] } }' "$ent")"
+    m = split("conntrack Connections dns DNS-lookups auth Login-attempts fsintegrity File-changes nvram Setting-changes cron Scheduled-tasks firewall Firewall-rules simulated Tests", w, " ")
+    for (i = 1; i < m; i += 2) { l = w[i + 1]; gsub(/-/, " ", l); if (w[i] in n) printf "%s|%d\n", l, n[w[i]]; done[w[i]] = 1 }
+    for (k in n) if (!(k in done)) printf "%s|%d\n", k, n[k] }' "$ent")"
   while IFS="$us" read -r key sev kind ind src det cnt first last; do
     case "$sev" in critical) ncrit=$((ncrit + 1)) ;; warning) nwarn=$((nwarn + 1)) ;; *) ninfo=$((ninfo + 1)) ;; esac
   done < "$ent"
   summarycrit="$ncrit"
-  [ -f "$pidfile" ] && iocmonpid "$(cat "$pidfile" 2>/dev/null)" && mon="running"
   {
     printf "<b>Date/Time:</b> %s\n\n" "$(date +'%b %d %Y %X')"
     if [ "$summarycount" -eq 0 ]; then
@@ -6637,12 +6698,13 @@ dailysummarybody()
     fi
     printf "\n"
     emailsection "IOCMON status"
-    emailrow "Monitor" "$mon"
+    emailrow "Last scan" "$(cat "$lastscanfile" 2>/dev/null || echo "none since the router started")"
     emailrow "Storage" "$(case "$drivelaststate" in readonly) echo "external drive read-only" ;; missing) echo "external drive not available" ;; jffs) echo "JFFS only (no drive)" ;; *) echo "external drive ok" ;; esac)"
     emailrow "Threat lists" "oldest update $(feedsoldestfetch)"
-    indic="$(feedsourcecounts | sed 's/tf=/ThreatFox /; s/sh=/Spamhaus /; s/fd=/Feodo /; s/na=/NetAPI /; s/uh=/URLhaus /; s/qf=/Q-Feeds /; s/ *$//')"
-    emailrow "Indicators" "${indic:-none yet}"
-    emailrow "Detections" "${bytype:-none}"
+    indic="$(feedsourcecounts full)"
+    if [ -n "$indic" ]; then printf '%s\n' "$indic" | emailcountrows "Indicators" total; else emailrow "Indicators" "none yet"; fi
+    printf "\n"
+    if [ -n "$bytype" ]; then printf '%s\n' "$bytype" | emailcountrows "Detections"; else emailrow "Detections" "none"; fi
   } > "$out"
   rm -f "$ent"
 }
@@ -6804,7 +6866,7 @@ dnsreplyipfrom()
 {
   local logf="$1" dom="$2"
   [ -n "$dom" ] && [ -f "$logf" ] || return
-  tail -n 20000 "$logf" | grep -F 'dnsmasq' | grep -E ' (reply|cached) ' | awk -v d="$dom" '
+  filetail "$logf" "$dnsreplytailbytes" | grep -F 'dnsmasq' | grep -E ' (reply|cached) ' | awk -v d="$dom" '
     function usable(v) {
       if (v ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) return (v !~ /^(0|10|127)\./ && v !~ /^192\.168\./)
       return (v ~ /^[23][0-9a-fA-F]*:[0-9a-fA-F:]+$/)
@@ -9227,6 +9289,17 @@ rotatednsfilelog()
 filesizebytes()
 {
   ls -lnL "$1" 2>/dev/null | awk 'NR==1 {print $5+0}'
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# filetail prints the whole lines in the last $2 bytes of $1, seeking there rather than reading the file from the start like tail -n
+
+filetail()
+{
+  local size
+  size="$(filesizebytes "$1")"
+  [ -n "$size" ] || return 0
+  if [ "$size" -le "$2" ]; then cat "$1"; else filebytesfrom "$1" $((size - $2)) | sed '1d'; fi
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -11970,9 +12043,12 @@ webpublishlogs()
 
 webpublishblocked()
 {
-  local dst="$webuidir/blocked.htm" rows="/tmp/iocmon_webblk.$$" us
+  local dst="$webuidir/blocked.htm" rows="/tmp/iocmon_webblk.$$" us sigfile="$webuidir/.blocked.sig" sig
   [ -d "$webuidir" ] || return
-  if [ "$enableskynetimport" != "1" ]; then rm -f "$dst"; return; fi
+  if [ "$enableskynetimport" != "1" ]; then rm -f "$dst" "$sigfile"; return; fi
+  # rebuilt when the block log changes, and hourly so 7-day-old rows drop off and device names stay current
+  sig="$webuiversion $(date +%Y%m%d%H) $([ -n "$stateroot" ] && ls -ln "$stateroot/skynet_blocked.log"* 2>/dev/null)"
+  [ -f "$dst" ] && [ "$sig" = "$(cat "$sigfile" 2>/dev/null)" ] && return
   us="$(printf '\037')"
   skynetblockedrows "$rows"
   {
@@ -11984,6 +12060,7 @@ webpublishblocked()
   } > "$dst.t"
   mv -f "$dst.t" "$dst"
   rm -f "$rows"
+  echo "$sig" > "$sigfile"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -12253,6 +12330,26 @@ m == "cand" {
   seen[t] = 1; ord[++nn] = t; ll[t] = L; vv[t] = V
 }
 END { if (m == "cand") for (i = 1; i <= nn; i++) { t = ord[i]; print t "|" ll[t] "|" (cc[t] ? 1 : 0) "|" vv[t] } }
+'
+
+# -------------------------------------------------------------------------------------------------------------------------
+# webexcstateawk adds each candidate's state in one pass (1 = always, an expiry epoch = timed, 0 = off), like allowstate and ipnoteget
+
+webexcstateawk='
+function ck(s,   x, i) { x = s; for (i = 0; i < 5; i++) { if (match(x, /^[^ \t]+[ \t]+/)) x = substr(x, RLENGTH + 1); else return s }; return x }
+function rest(s) { sub(/^[^|]*[|][^|]*[|][^|]*[|]/, "", s); return s }
+BEGIN {
+  while ((getline l < lists) > 0) { p = index(l, "|"); if (p < 3) continue; t = substr(l, 2, p - 2); v = substr(l, p + 1); ex[t "|" v] = 1; if (t == "cron") { k = ck(v); if (k != "") cx[k] = 1 } }
+  while ((getline l < notes) > 0) { p = index(l, "|"); if (p > 1 && !(substr(l, 1, p - 1) in nt)) nt[substr(l, 1, p - 1)] = substr(l, p + 1) }
+  if (allow != "") while ((getline l < allow) > 0) { split(l, f, "|"); if (f[2] + 0 <= now + 0) continue; k = f[1] "|" rest(l); if (!(k in tl)) tl[k] = f[2] }
+}
+{
+  val = rest($0); k = $2 "|" val
+  if ($2 == "cron") { c = ck(val); on = (c != "" && (c in cx)) ? 1 : "" } else on = (k in ex) ? 1 : ""
+  if (on == "") on = (k in tl) ? tl[k] : 0
+  if ($2 == "ip") printf "%s|%s|%s|%s|%s|%s\n", $1, $2, on, $3, val, nt[val]
+  else printf "%s|%s|%s|%s|%s\n", $1, $2, on, $3, val
+}
 '
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -12631,25 +12728,21 @@ vallowlist()
 
 webpublishexceptions()
 {
-  local dst="$webuidir/exceptions.htm" tmp="$webuidir/.exceptions.tmp.$$" tok list crit val on
+  local dst="$webuidir/exceptions.htm" tmp="$webuidir/.exceptions.tmp.$$" sigfile="$webuidir/.exceptions.sig" sig
   [ -d "$webuidir" ] || return
+  # rebuilt only when the logs it reads grow or rotate, or iocmon.cfg or the Allowed file change (allowexpire removes ended entries)
+  sig="$webuiversion $([ -n "$stateroot" ] && ls -ln "$stateroot/ioc_alerts.log"* "$stateroot/skynet_blocked.log"* 2>/dev/null) $(cat "$config" "$allowfile" 2>/dev/null | md5sum)"
+  [ -f "$dst" ] && [ "$sig" = "$(cat "$sigfile" 2>/dev/null)" ] && return
   (
     [ -f "$config" ] && . "$config"
     { [ -n "$stateroot" ] && logall "$stateroot/ioc_alerts.log"; webexcextralines; webexclistlines; } | awk -v m=cand "$webexcawk" > "$tmp.c"
-    {
-      echo "iocmon=1"
-      while IFS='|' read -r tok list crit val; do
-        on="$(allowstate "$list" "$val")"; case "$on" in always) on=1 ;; off) on=0 ;; esac
-        if [ "$list" = "ip" ]; then
-          printf '%s|%s|%s|%s|%s|%s\n' "$tok" "$list" "$on" "$crit" "$val" "$(ipnoteget "$val")"
-        else
-          printf '%s|%s|%s|%s|%s\n' "$tok" "$list" "$on" "$crit" "$val"
-        fi
-      done < "$tmp.c" | webescape
-    } > "$tmp"
+    webexclistlines > "$tmp.l"
+    printf '%s\n' "$ipexceptionnotes" > "$tmp.n"
+    { echo "iocmon=1"; awk -F'|' -v lists="$tmp.l" -v notes="$tmp.n" -v allow="$allowfile" -v now="$(date +%s)" "$webexcstateawk" "$tmp.c" | webescape; } > "$tmp"
   )
   mv -f "$tmp" "$dst"
-  rm -f "$tmp.c"
+  rm -f "$tmp.c" "$tmp.l" "$tmp.n"
+  echo "$sig" > "$sigfile"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -14485,6 +14578,7 @@ while true; do
   fi
 
   flushemailbatch
+  date +'%b %d %H:%M' > "$lastscanfile" 2>/dev/null
 
   [ "$scanbulletprinted" -eq 1 ] && sleep 2
 
@@ -14517,8 +14611,8 @@ done
 
 exit 0
 
-#Signed: 2026-11-30 00:00:47 UTC (v2.1.7)
+#Signed: 2026-12-06 15:44:37 UTC (v2.2.2)
 #-----BEGIN SIGNATURE-----
-#MEYCIQC/72U3ATaTKoHFrPEr6JG+msAmktqMyzdzpKuGapVbmwIhAJw/BDIO3Tl9
-#Yrm58sAqybDZaCMIvbRqebOJLWwQRFHs
+#MEQCIC1sosTvoD2kaTxynzzYRp47CczrmKEhcB2fdIKCwHIjAiAmk9qahI6Rq2I9
+#rtwY9EhZfG5UA5neC/suUYnxQ77IcA==
 #-----END SIGNATURE-----
