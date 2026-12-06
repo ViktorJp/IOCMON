@@ -1,4 +1,4 @@
-v2.2.2B   - (TBA)
+v2.2.2    - (December 6, 2026)
           - PATCH: IOCMON now notices when the USB drive becomes read-only, which could happen after
             experiencing drive or filesystem errors, or even a firmware update. Before, it kept trying to
             write to the drive and filled the log with errors. Now it logs one error naming the drive and how
