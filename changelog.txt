@@ -1,4 +1,4 @@
-v2.1.7B   - (TBA)
+v2.2.1B   - (TBA)
           - PATCH: IOCMON now notices when the USB drive becomes read-only, which could happen after
             experiencing drive or filesystem errors, or even a firmware update. Before, it kept trying to
             write to the drive and filled the log with errors. Now it logs one error naming the drive and how
@@ -47,6 +47,10 @@ v2.1.7B   - (TBA)
             only enables it once you answer y. The warning says Q-Feeds is meant for advanced users. Its lists
             are much larger and less curated than the core feeds, and include many older shared-hosting and
             cloud addresses, so you should expect more false positives. @JimbobJay @Slapdaddy
+          - PATCH: TLS Verification was disabled on the shared email library curl statement. This has been
+            corrected with great thanks to @jonathan0102 for submitting the issue on github!
+          - PATCH: Performance improvements on some of the log reads and processing as my logs got bigger and
+            more noticeable.
 
 v2.1.0    - (November 22, 2026)
           - PATCH: Implemented checks for Kairos/Astraea authenticity to prevent forks and clones using the
