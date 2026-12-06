@@ -1,5 +1,5 @@
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
-<!-- IOCMON-WebUI v1.6.5 -->
+<!-- IOCMON-WebUI v1.7.0 -->
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head>
 <meta http-equiv="X-UA-Compatible" content="IE=Edge"/>
@@ -142,16 +142,22 @@
 #ioc .xsw.on .knob { background: #1f5a3c; }
 #ioc .xsw.on .knob:after { left: 16px; background: var(--green); }
 #ioc .xsw.wait { opacity: 0.6; cursor: default; }
+#ioc .xsw.timed, #ioc .links a.xsw.timed { color: var(--amber) !important; }
+#ioc .xsw.timed .knob { background: #5a4a1f; }
+#ioc .xsw.timed .knob:after { left: 16px; background: var(--amber); }
+#ioc .bkrow .bkwhat { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 11px; }
+#ioc .bkrow .bkmeta { display: block; color: var(--dim); }
 #ioc .excitem { display: flex; align-items: center; gap: 8px; padding: 3px 0; border-bottom: 1px solid #2c333a; }
 #ioc .excitem .mono { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 11px; }
 #ioc .excitem .excip { flex: 0 0 140px; }
 #ioc .excitem .excnote { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--dim); }
 #ioc .modal { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; z-index: 9999; }
-#ioc .modal .mbox { background: var(--panel); border-left: 4px solid var(--cyan); padding: 14px 16px; width: 460px; max-width: 90%; overflow-wrap: anywhere; }
+#ioc .modal .mbox { background: var(--panel); border-left: 4px solid var(--cyan); padding: 14px 16px; width: min-content; min-width: min(460px, calc(90vw - 36px)); max-width: calc(90vw - 36px); overflow-wrap: anywhere; }
 #ioc .modal .mt { font-weight: 600; margin-bottom: 8px; }
 #ioc .modal .mwarn { color: var(--red); margin-top: 8px; }
 #ioc .modal .mbtns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 #ioc .modal .mbtns .btn { flex: none; min-width: 90px; }
+@media (max-width: 640px) { #ioc .modal .mbtns { flex-wrap: wrap; } }
 #ioc .btn.tvbtn { flex: 1.3; background: linear-gradient(100deg, #0f4a55, #173a44); border-bottom-color: var(--cyan); color: #bff6ff !important; font-weight: 600; }
 #ioc .btn.tvbtn:hover { background: linear-gradient(100deg, #146271, #1d4955); }
 #ioc .tv { position: relative; }
@@ -252,10 +258,10 @@
 @media (max-width: 700px) { #ioc .tiles { grid-template-columns: 1fr 1fr; } #ioc .grid { grid-template-columns: 1fr; } }
 </style>
 <script type="text/javascript">
-var pagever = "1.6.5", datapath = "/ext/iocmon/", lastts = "", lastchange = 0, routerage = null, lastlogkey = "";
+var pagever = "1.7.0", datapath = "/ext/iocmon/", lastts = "", lastchange = 0, routerage = null, lastlogkey = "";
 var logs = { ioc: [], dropbear: [], hash: [], reputation: [] }, curlog = "ioc", curpage = 0, pagesize = 10;
 var job = { id: "", state: "" }, waiting = null, jobchain = false, jobstale = false, updateinfo = null, acktimer = null, updatelatest = "";
-var exc = {}, excpend = {}, askdone = null, curexc = "dns";
+var exc = {}, excpend = {}, askdone = null, curexc = "dns", excclock = 0, blocked = [];
 var lognames = { ioc: "IoC Detections", dropbear: "Dropbear", hash: "Hash-Check", reputation: "Reputation" };
 var exclists = [["dns", "DNS Domains", "DNS exceptions"], ["ip", "IP Addresses", "IP/CIDR exceptions"], ["file", "Files", "excluded files"], ["cron", "Cron Entries", "cron exceptions"]];
 var full = {}, pendingfull = null, routerdate = "", recentdays = 14, recentrows = 2000, fullrows = 20000;
@@ -331,14 +337,15 @@ function showstatus(d) {
   put("t_last", d.lastalert || "none yet");
   put("t_rep", d.reputation || "AbuseIPDB off");
 
-  var failover = d.dnsstate === "adguardhome" || d.dnsstate === "pihole" ? d.dnsfailover : "0";
-  var dnsname = d.dnsstate === "pihole" ? "Pi-hole" : "AdGuard Home";
+  var multi = d.dnsstate === "pihole" || d.dnsstate === "technitium";
+  var failover = d.dnsstate === "adguardhome" || multi ? d.dnsfailover : "0";
+  var dnsname = d.dnsstate === "pihole" ? "Pi-hole" : d.dnsstate === "technitium" ? "Technitium" : "AdGuard Home";
   setrow("w_conn", onoff(d.conntrackon === "1", plural(d.conntrackchecked || "0", "dst ip") + ", checked " + (d.conntracklast || "n/a")));
   if (d.dnsstate === "off") setrow("w_dns", { t: "off", c: "v off" });
   else if (d.dnsstate === "waiting") setrow("w_dns", { t: "awaiting query-log setup", c: "v warn" });
   else if (d.dnsstate === "nologin") setrow("w_dns", { t: "skipped, AdGuard Home login missing", c: "v warn" });
   else if (failover === "2") setrow("w_dns", { t: dnsname + " not answering, last checked " + (d.dnslast || "n/a"), c: "v warn" });
-  else setrow("w_dns", { t: (failover === "1" ? (d.dnsstate === "pihole" ? "Pi-hole, one unreadable, " : "AdGuard Home backup, ") : d.dnsstate === "adguardhome" || d.dnsstate === "pihole" ? dnsname + ", " : "") + (d.dnschecked || "0") + " checked at " + (d.dnslast || "n/a"), c: failover === "1" ? "v warn" : "v on" });
+  else setrow("w_dns", { t: (failover === "1" ? (multi ? dnsname + ", one unreadable, " : "AdGuard Home backup, ") : d.dnsstate === "adguardhome" || multi ? dnsname + ", " : "") + (d.dnschecked || "0") + " checked at " + (d.dnslast || "n/a"), c: failover === "1" ? "v warn" : "v on" });
   put("w_dnslog", d.dnslog || "-", d.dnsstate === "nologin" || failover === "1" || failover === "2" ? "v warn" : d.dnslog && d.dnsstate !== "off" ? "v on" : "v off");
   setrow("w_auth", onoff(d.authon === "1", "+" + (d.authchecked || "0") + " new, checked " + (d.authlast || "n/a")));
   setrow("w_nvram", onoff(d.nvramon === "1", d.nvramvars + " vars, checked " + (d.nvramlast || "n/a")));
@@ -349,7 +356,11 @@ function showstatus(d) {
   showfeeds(d);
   setrow("s_email", d.email === "1" ? { t: "on, limit " + (d.ratelimit === "0" ? "unlimited" : d.ratelimit + "/h"), c: "v on" } : { t: "off", c: "v off" });
   setrow("s_cron", d.cron === "1" ? { t: "scheduled", c: "v on" } : { t: "not scheduled", c: "v off" });
-  put("s_storage", d.storage || "-");
+  var drivebad = d.drivestate === "readonly" || d.drivestate === "missing";
+  put("s_storage", d.storage || "-", drivebad ? "v bad" : d.drivestate === "jffs" ? "v warn" : "v");
+  byid("b_drive").style.display = drivebad ? "flex" : "none";
+  put("b_drive_t", d.drivestate === "readonly" ? "Storage problem: the external drive is read-only, usually after a drive or filesystem error. IOCMON keeps running and still matches the feeds already on the drive, but feed updates, file integrity scans and new alert history are paused, and the logs below show their last published copy. See the IOCMON log."
+    : "Storage problem: the external drive is not mounted. IOCMON keeps running, but feed matching, feed updates, file integrity scans and new alert history are paused, and the logs below show their last published copy.");
   put("s_free", d.drivefree || "n/a");
   put("s_time", d.time);
   routerdate = d.time || "";
@@ -570,60 +581,140 @@ function loadlog(name) {
   if (full[name]) return;
   fetchdata(name + ".htm", function (text) { if (!full[name]) storelog(name, text); });
 }
+function loadrows() {
+  fetchdata("logrows.htm", function (text) {
+    var d = text ? parsestatus(text) : {}, names = ["ioc", "dropbear", "hash", "reputation"], i, n;
+    for (i = 0; i < names.length; i++) {
+      n = d[names[i]];
+      put("tab_" + names[i], lognames[names[i]] + (/^\d+$/.test(n || "") ? " (" + Number(n).toLocaleString() + ")" : ""));
+    }
+  });
+}
 function loadlogs() {
+  loadrows();
   loadlog(curlog);
   if (curlog !== "ioc") loadlog("ioc");
   loadexc();
+  loadblocked();
 }
 function loadexc() {
-  fetchdata("exceptions.htm", function (text) {
-    var a = text ? datalines(text) : [], m = {}, i, f, t;
+  fetchdata("exceptions.htm", function (text, code, hdate) {
+    var a = text ? datalines(text) : [], m = {}, i, f, t, st, rt = hdate ? Date.parse(hdate) : NaN;
+    excclock = isNaN(rt) ? (parseInt(lastts, 10) || Math.floor(Date.now() / 1000)) : Math.floor(rt / 1000);
     for (i = 0; i < a.length; i++) {
       f = a[i].split("|");
       if (f.length < 5 || !/^[0-9a-f]{8}$/.test(f[0])) continue;
-      m[f[0]] = f[1] === "ip" ? { list: f[1], on: f[2] === "1", crit: f[3] === "1", value: f[4], note: f.slice(5).join("|") }
-        : { list: f[1], on: f[2] === "1", crit: f[3] === "1", value: f.slice(4).join("|"), note: "" };
+      st = f[2];
+      m[f[0]] = { list: f[1], on: st !== "0", until: (st !== "0" && st !== "1") ? (parseInt(st, 10) || 0) : 0, crit: f[3] === "1",
+        value: f[1] === "ip" ? f[4] : f.slice(4).join("|"), note: f[1] === "ip" ? f.slice(5).join("|") : "" };
     }
     exc = m;
-    for (t in excpend) if ((exc[t] ? exc[t].on : false) === excpend[t].on || Date.now() - excpend[t].at > 20000) delete excpend[t];
+    for (t in excpend) if (excstate(exc[t]) === excpend[t].want || Date.now() - excpend[t].at > 20000) delete excpend[t];
     if (curlog === "ioc") { fillkinds(); drawlog(); }
-    drawexc();
+    drawexc(); drawblocked();
   });
 }
-function excon(t) { return excpend[t] ? excpend[t].on : !!(exc[t] && exc[t].on); }
+function excstate(e) { return !e || !e.on ? "off" : (e.until ? "timed" : "always"); }
+function excon(t) { return excpend[t] ? excpend[t].want !== "off" : !!(exc[t] && exc[t].on); }
+function allowleft(sec) {
+  sec = Math.max(60, sec);
+  if (sec >= 86400) return Math.floor(sec / 86400) + "d " + Math.floor(sec % 86400 / 3600) + "h";
+  if (sec >= 3600) return Math.floor(sec / 3600) + "h " + Math.floor(sec % 3600 / 60) + "m";
+  return Math.floor(sec / 60) + "m";
+}
+function allowlabel(t) {
+  var e = exc[t], st;
+  if (excpend[t]) return "Allowed: " + (excpend[t].want === "off" ? "Off" : excpend[t].want === "always" ? "Always" : excpend[t].days + "d");
+  st = excstate(e);
+  return "Allowed: " + (st === "off" ? "Off" : st === "always" ? "Always" : allowleft(e.until - excclock));
+}
 function exclabel(list) { var i; for (i = 0; i < exclists.length; i++) if (exclists[i][0] === list) return exclists[i][2]; return list; }
 function askbox(title, text, warn, oklabel, done) {
+  askchoice(title, text, warn, [[oklabel, ""]], function () { done(); });
+}
+function askchoice(title, text, warn, opts, done) {
+  var box = byid("m_btns"), i, a;
   put("m_title", title); put("m_text", text); put("m_warn", warn || "");
   byid("m_warn").style.display = warn ? "block" : "none";
-  put("m_ok", oklabel);
+  clearnode(box);
+  for (i = 0; i < opts.length; i++) {
+    a = make("a", "btn", opts[i][0]);
+    a.onclick = (function (v) { return function () { var f = askdone; closeask(); if (f) f(v); }; })(opts[i][1]);
+    box.appendChild(a);
+  }
+  a = make("a", "btn", "Cancel"); a.onclick = closeask; box.appendChild(a);
   askdone = done;
   byid("m_box").style.display = "flex";
 }
 function closeask() { askdone = null; byid("m_box").style.display = "none"; }
-function okask() { var f = askdone; closeask(); if (f) f(); }
-function sendexc(t, on) {
-  excpend[t] = { on: on, at: Date.now() };
-  postaction("iocmonexc" + (on ? "on_" : "off_") + t);
-  drawlog(); drawexc();
+function sendexc(t, how) {
+  var act = { "1": "iocmonallow1_", "7": "iocmonallow7_", "always": "iocmonexcon_", "off": "iocmonexcoff_" }[how];
+  if (!act) return;
+  excpend[t] = { want: how === "1" || how === "7" ? "timed" : how, days: how, at: Date.now() };
+  postaction(act + t);
+  drawlog(); drawexc(); drawblocked();
   setTimeout(loadexc, 2500);
   setTimeout(loadexc, 7000);
 }
 function toggleexc(t) {
-  var e = exc[t], what;
+  var e = exc[t], what, st, opts, warn;
   if (!e || excpend[t]) return;
-  if (excon(t)) { sendexc(t, false); return; }
+  st = excstate(e);
   what = e.list === "dns" ? e.value + " and its subdomains" : e.value;
-  askbox("Add an exception", "Add " + what + " to the " + exclabel(e.list) + "? IOCMON stops alerting on it from now on; rows already in the log stay.",
-    e.crit ? "This is a startup script, SSH or router configuration file. IOCMON will no longer watch it for tampering: changes, deletion and permission changes to it will go unreported." : "",
-    "Add exception", function () { sendexc(t, true); });
+  warn = e.crit ? "This is a startup script, SSH or router configuration file. While it is Allowed, IOCMON doesn't report changes, deletion or permission changes to it." : "";
+  opts = [["1 day", "1"], ["7 days", "7"], ["Always", "always"]];
+  if (st === "off") {
+    askchoice("Allow " + e.value + "?", "For how long should IOCMON allow " + what + "? While it is Allowed, IOCMON doesn't alert on it" +
+      (e.list === "ip" ? ", and if Skynet blocks it because of IOCMON's lists, it is let through at once" : "") +
+      ". 1 day and 7 days end on their own. Only allow sites and items you trust.", warn, opts, function (how) { sendexc(t, how); });
+  } else {
+    opts.push(["Stop allowing", "off"]);
+    askchoice("Change or stop allowing " + e.value + "?", "It is " + allowlabel(t) +
+      ". Choose a new time, or stop allowing it so IOCMON checks it normally again" + (e.list === "ip" ? " (and Skynet blocks it again if IOCMON's lists do)" : "") + ".",
+      "", opts, function (how) { sendexc(t, how); });
+  }
 }
 function excswitch(t) {
-  var on = excon(t), e = exc[t], a = make("a", "xsw" + (on ? " on" : "") + (excpend[t] ? " wait" : ""));
+  var st = excpend[t] ? excpend[t].want : excstate(exc[t]), e = exc[t],
+    a = make("a", "xsw" + (st === "always" ? " on" : st === "timed" ? " timed" : "") + (excpend[t] ? " wait" : ""));
   a.appendChild(make("span", "knob"));
-  a.appendChild(make("span", "", "Exception"));
-  a.setAttribute("title", on ? "In the " + exclabel(e.list) + ": " + e.value + ". Turn off to remove it." : "Add " + e.value + " to the " + exclabel(e.list));
+  a.appendChild(make("span", "", allowlabel(t)));
+  a.setAttribute("title", st === "off" ? "Allow " + e.value + " for 1 day, 7 days or always" :
+    st === "timed" && e.until ? "Allowed until " + new Date(e.until * 1000).toLocaleString() + ". Click to change or stop." : "Allowed always (in the " + exclabel(e.list) + "). Click to change or stop.");
   a.onclick = function () { toggleexc(t); };
   return a;
+}
+var feednames = { feodo: "Feodo Tracker", "spamhaus-drop": "Spamhaus DROP", "spamhaus-edrop": "Spamhaus EDROP", urlhaus: "URLhaus", threatfox: "ThreatFox", qfeeds: "Q-Feeds", netapi: "NetAPI.com" };
+function feedlabel(s) { var p = (s || "").split(","), i; for (i = 0; i < p.length; i++) p[i] = feednames[p[i]] || p[i]; return p.join(", "); }
+function loadblocked() {
+  fetchdata("blocked.htm", function (text, code) {
+    var a = text && code === 200 ? datalines(text) : [], i, f;
+    blocked = [];
+    for (i = 0; i < a.length; i++) {
+      f = a[i].split("|");
+      if (f.length < 8 || !/^[0-9a-f]{8}$/.test(f[0])) continue;
+      blocked.push({ code: f[0], last: f[1], count: f[2], devs: f[3], ip: f[4], port: f[5], dom: f[6], feed: f[7] });
+    }
+    byid("p_blocked").style.display = text && code === 200 ? "" : "none";
+    drawblocked();
+  });
+}
+function drawblocked() {
+  var box = byid("bk_rows"), i, b, row, w;
+  if (!box) return;
+  clearnode(box);
+  for (i = 0; i < blocked.length && i < 30; i++) {
+    b = blocked[i];
+    row = make("div", "excitem bkrow");
+    w = make("span", "bkwhat");
+    w.appendChild(make("span", "mono", b.ip + (b.port ? ":" + b.port : "") + (b.dom ? "  " + b.dom : "")));
+    w.appendChild(make("span", "bkmeta", "Last " + b.last + ", " + b.count + (b.count === "1" ? " time" : " times") + " - " + (b.devs || "unknown device") + (b.feed ? " - listed by " + feedlabel(b.feed) : "")));
+    row.appendChild(w);
+    if (exc[b.code]) row.appendChild(excswitch(b.code));
+    box.appendChild(row);
+  }
+  if (!blocked.length) box.appendChild(make("div", "plain off", "Nothing blocked by IOCMON's lists in the last 7 days."));
+  put("bk_total", blocked.length + (blocked.length === 1 ? " address" : " addresses"));
 }
 function excitems(list) {
   var items = [], t;
@@ -769,7 +860,7 @@ function fillkinds() {
     seen[a[i].tag] = 1;
     o = make("option", "", a[i].tag); o.value = a[i].tag; sel.appendChild(o);
   }
-  if (curlog === "ioc") { o = make("option", "", "Excepted only"); o.value = "__exc"; sel.appendChild(o); }
+  if (curlog === "ioc") { o = make("option", "", "Allowed only"); o.value = "__exc"; sel.appendChild(o); }
   sel.value = seen[keep] || (keep === "__exc" && curlog === "ioc") ? keep : "";
 }
 function addlink(box, label, url) {
@@ -891,7 +982,7 @@ function drawlog() {
     top.appendChild(make("span", "when num", r.when));
     if (r.sev) top.appendChild(make("span", r.sev === "critical" ? "tag bad" : r.sev === "warning" ? "tag warn" : "tag off", r.sev));
     top.appendChild(make("span", r.bad || r.score >= 75 ? "tag bad" : r.score >= 25 ? "tag warn" : "tag", r.tag));
-    if (r.exc && exc[r.exc] && excon(r.exc)) top.appendChild(make("span", "tag off", "excepted"));
+    if (r.exc && exc[r.exc] && excon(r.exc)) top.appendChild(make("span", "tag off", "allowed"));
     row.appendChild(top);
     row.appendChild(make("div", "main mono", r.main));
     if (r.sub) row.appendChild(make("div", "sub", r.sub));
@@ -1915,6 +2006,7 @@ function initial() {
   <div class="right"><b>IOCMON <span id="h_ver"></span></b><br/><span id="h_router"></span><br/><span id="h_uptime"></span><br/><span class="auth" id="h_auth"></span></div>
 </div>
 <div class="banner red" id="b_auth" style="display:none"><div id="b_auth_x"><b id="b_auth_h"></b><span id="b_auth_t"></span></div><a class="btn ack" id="a_authack" onclick="acknowledge();" style="display:none">Acknowledge</a></div>
+<div class="banner red" id="b_drive" style="display:none"><span id="b_drive_t"></span></div>
 <div class="banner red" id="b_alert" style="display:none"><span id="b_alert_t"></span><a class="btn ack" id="a_ack" onclick="acknowledge();">Acknowledge</a></div>
 <div class="banner amber" id="b_update" style="display:none"><span id="b_update_t"></span><a class="btn ack" onclick="installupdate();">Install Update</a></div>
 <div class="banner amber" id="b_page" style="display:none"></div>
@@ -1994,6 +2086,11 @@ function initial() {
   <div class="pager"><a id="l_prev" onclick="turn(-1);">&lt; Prev</a><span><span id="l_page"></span> | <span id="l_count"></span></span><a id="l_next" onclick="if(this.className!=='dis')turn(1);">Next &gt;</a></div>
 </div>
 
+<div class="panel" id="p_blocked" style="display:none"><h2 class="split">Recently Blocked<span class="fcols num" id="bk_total"></span></h2>
+  <div class="plain off">Connections Skynet blocked in the last 7 days because the address is on one of IOCMON's threat lists. If a site you trust stopped working, switch it to Allowed: it works again straight away.</div>
+  <div id="bk_rows"></div>
+</div>
+
 <div class="panel"><h2 class="split">Exceptions<span class="fcols num"><span id="x_total"></span><a class="xshow" id="x_show" onclick="toggleexcpanel();">Show</a></span></h2>
 <div id="x_body" style="display:none">
   <div class="tabs">
@@ -2002,7 +2099,7 @@ function initial() {
     <a id="xtab_file" onclick="pickexc('file');"></a>
     <a id="xtab_cron" onclick="pickexc('cron');"></a>
   </div>
-  <div class="plain off">Items in these lists never alert. Turn a switch off to remove an item from its list. Add items with the Exception switch at the right of an IoC Detections row, or in IOCMON's Advanced Settings.</div>
+  <div class="plain off">Items here are Allowed, so they never alert: always, or for the time left shown. Click a switch to change or stop allowing an item. Allow items with the Allowed switch at the right of an IoC Detections row, or in IOCMON's Advanced Settings.</div>
   <div id="x_lists"></div>
 </div>
 </div>
@@ -2067,7 +2164,7 @@ function initial() {
 
 <div class="modal" id="m_box" style="display:none"><div class="mbox">
   <div class="mt" id="m_title"></div><div id="m_text"></div><div class="mwarn" id="m_warn"></div>
-  <div class="mbtns"><a class="btn" id="m_ok" onclick="okask();">OK</a><a class="btn" onclick="closeask();">Cancel</a></div>
+  <div class="mbtns" id="m_btns"></div>
 </div></div>
 
 <div class="foot">IOCMON web interface v<span id="f_ver"></span>. Updates every 15 seconds.</div>
@@ -2086,10 +2183,10 @@ function initial() {
 <div id="footer"></div>
 </body>
 </html>
-<!-- Signed: 2026-11-22 16:47:56 UTC (v1.6.5) -->
+<!-- Signed: 2026-12-06 15:44:33 UTC (v1.7.0) -->
 <!--
 #-----BEGIN SIGNATURE-----
-#MEUCIBJvk60T7w3R6pAuJ90P7jnGgB06z1VaTPbANIjZ7uvxAiEAqyUtAEuOryeA
-#c8booqtb1ila8SDOeNnOl/0/nwIK0vQ=
+#MEYCIQD7Ae1RBz6Rw939s4H46etPrxNIvjq6xZsRhdLzesCONQIhAKBG7NZTBmlU
+#QY9UGVK/mtEa+tMl7hPSE+zfECJZxzwc
 #-----END SIGNATURE-----
 -->

@@ -1,9 +1,11 @@
 PLANNED IOCMON ENHANCEMENTS
 
 To-Do:
-
+- Add NextDNS as a DNS Watch provider (@XIII)
+- P-384 ECDSA and ML-DSA keys
 
 Done:
+- Add row counts to the log buttons in the web UI - @JB_1366
 - Ability to clear logs from Web UI (@JB_1366)
 - Ability to add domain/IP exceptions from Web UI (@Radon)
 - Integrate with Pi-Hole (@Ryosuke)

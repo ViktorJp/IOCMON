@@ -1,3 +1,59 @@
+v2.2.2    - (December 6, 2026)
+          - PATCH: IOCMON now notices when the USB drive becomes read-only, which could happen after
+            experiencing drive or filesystem errors, or even a firmware update. Before, it kept trying to
+            write to the drive and filled the log with errors. Now it logs one error naming the drive and how
+            to check it, and shows a red banner on screen and a red bar on the web page. @Mutzli
+          - PATCH: If IOCMON determines the drive is in a read-only status, connections and DNS lookups are
+            still checked against the threat feeds already on the drive. Feed updates, file scans and alert
+            history pause until the drive can be written again, and an alert isn't repeated in the meantime.
+            While the drive is read-only or missing, the activity log is kept on JFFS and moved back to the
+            drive once it can be written to again. IOCMON now also sends an email when the drive becomes
+            read-only or unavailable, and another when it is writable again.
+          - PATCH: A Skynet import that hasn't finished after 15 minutes is stopped, and a rule removal after
+            3 minutes. Before, a stuck import could freeze IOCMON for hours, leaving the web page on "Monitor
+            not responding". The previous bans stay in force, and the import is tried again at the next feed
+            refresh. The log, the (F) key, the web page and Start Monitor now say how long a feed refresh has
+            been running. After 60 minutes the log warns that it may be stuck. @Radon
+          - PATCH: The dashboard shows "[Calculating Stats...]" while it gathers its figures, so the screen no
+            longer seems to hang between redraws.
+          - PATCH: Each log tab on the web UI shows how many entries it holds, such as "IoC Detections (104)".
+            The web page also keeps showing the logs while the drive is unavailable. @JB_1366
+          - MINOR: Added Technitium DNS Server as a source for DNS watch, alongside dnsmasq, AdGuard Home and
+            Pi-hole. To use it, set DNS query source (Configuration Menu 10.2, item 11) to Technitium, then
+            enter the server's address and an API token in items 24-25. A user with only the Logs: View
+            permission is enough, and Technitium needs a query-log app such as "Query Logs (Sqlite)" (install
+            it from Technitium's web console under Apps → App Store). IOCMON reads the query log through
+            Technitium's API and checks every lookup against its threat feeds. An optional backup server is
+            read every cycle alongside the primary. @ryosuke @GiaMisu 
+          - PATCH: Modes of Operation section was added to the Configuration Menu, allowing you to choose
+            between Quiet, Balanced or Analyst modes. Quiet emails only serious alerts, sends a daily summary
+            and, with Skynet, blocks high-confidence threats. Balanced is the recommended middle ground, and
+            Analyst turns everything on. IOCMON shows what a mode will change and asks first. Existing installs
+            show as "Custom" and stay unchanged until you pick a mode. @jksmurf
+          - PATCH: An optional Daily Summary Email available under 10.1.7, at a time you choose, lists findings,
+            what to do about them, and the monitor and feed status. Quiet days send no email unless you ask for
+            one. Urgent findings are still emailed right away. @jksmurf
+          - PATCH: The "Exception" switch is now an "Allowed" switch, with choices between 1 day, 7 days or
+            Always. Timed allowances count down and end on their own, and Always can be undone at any time.
+            @jksmurf
+          - PATCH: A new Skynet Recently Blocked List view has been added under menu key "(M)ore", then
+            "(S)kynet Recents". With the Skynet import on, IOCMON lists the addresses Skynet blocked your
+            devices from reaching, with info about the device, site and feed. Allowing a blocked site lets it
+            through Skynet at once, and the block returns when the allowance ends. The list is also on the web
+            UI right above the Exceptions. @jksmurf
+          - PATCH: Minor display bugs in the terminal and web UI fixed.
+          - PATCH: Added the "Security Enthusiast Mode" for anything that falls outside the 3 standard modes.
+          - PATCH: When you switch Q-Feeds on from Configuration Menu item 2, IOCMON now first warns you, and
+            only enables it once you answer y. The warning says Q-Feeds is meant for advanced users. Its lists
+            are much larger and less curated than the core feeds, and include many older shared-hosting and
+            cloud addresses, so you should expect more false positives. @JimbobJay @Slapdaddy
+          - PATCH: TLS Verification was disabled on the shared email library curl statement. This has been
+            corrected with great thanks to @jonathan0102 for submitting the issue on github!
+          - PATCH: Performance improvements on some of the log reads and processing as my logs got bigger and
+            more noticeable.
+          - PATCH: Changed the config save process based on feedback from @Ripshod where the web UI wouldn't
+            remain enabled even after a reboot, and showed as disabled in the configuration menu. Thank you!
+
 v2.1.0    - (November 22, 2026)
           - PATCH: Implemented checks for Kairos/Astraea authenticity to prevent forks and clones using the
             same naming convention and functionality from tainting possible results. This also helps keeps
