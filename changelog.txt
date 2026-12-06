@@ -1,4 +1,4 @@
-v2.2.1B   - (TBA)
+v2.2.2B   - (TBA)
           - PATCH: IOCMON now notices when the USB drive becomes read-only, which could happen after
             experiencing drive or filesystem errors, or even a firmware update. Before, it kept trying to
             write to the drive and filled the log with errors. Now it logs one error naming the drive and how
@@ -51,6 +51,8 @@ v2.2.1B   - (TBA)
             corrected with great thanks to @jonathan0102 for submitting the issue on github!
           - PATCH: Performance improvements on some of the log reads and processing as my logs got bigger and
             more noticeable.
+          - PATCH: Changed the config save process based on feedback from @Ripshod where the web UI wouldn't
+            remain enabled even after a reboot, and showed as disabled in the configuration menu. Thank you!
 
 v2.1.0    - (November 22, 2026)
           - PATCH: Implemented checks for Kairos/Astraea authenticity to prevent forks and clones using the
