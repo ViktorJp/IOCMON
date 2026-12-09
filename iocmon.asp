@@ -1,5 +1,5 @@
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
-<!-- IOCMON-WebUI v1.7.0 -->
+<!-- IOCMON-WebUI v1.7.1 -->
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head>
 <meta http-equiv="X-UA-Compatible" content="IE=Edge"/>
@@ -258,7 +258,7 @@
 @media (max-width: 700px) { #ioc .tiles { grid-template-columns: 1fr 1fr; } #ioc .grid { grid-template-columns: 1fr; } }
 </style>
 <script type="text/javascript">
-var pagever = "1.7.0", datapath = "/ext/iocmon/", lastts = "", lastchange = 0, routerage = null, lastlogkey = "";
+var pagever = "1.7.1", datapath = "/ext/iocmon/", lastts = "", lastchange = 0, routerage = null, lastlogkey = "";
 var logs = { ioc: [], dropbear: [], hash: [], reputation: [] }, curlog = "ioc", curpage = 0, pagesize = 10;
 var job = { id: "", state: "" }, waiting = null, jobchain = false, jobstale = false, updateinfo = null, acktimer = null, updatelatest = "";
 var exc = {}, excpend = {}, askdone = null, curexc = "dns", excclock = 0, blocked = [];
@@ -389,7 +389,7 @@ function showauth(d) {
   h.appendChild(document.createTextNode("] | web ui ["));
   h.appendChild(make("span", p[1], p[0]));
   h.appendChild(document.createTextNode("]"));
-  h.title = d.sig_script === "ok" ? "Signed " + (d.sig_signed || "at an unknown time") + ", key " + (d.sig_key || "?") + "..., checked " + (d.sig_checked || "n/a") : "";
+  h.title = d.sig_script === "ok" ? "Signed " + (d.sig_signed || "at an unknown time") + ", key " + (d.sig_key || "?") + "..." + (d.sig_methods ? ", methods: " + d.sig_methods : "") + ", checked " + (d.sig_checked || "n/a") : "";
   if (restored) h.title = (d.sig_restored_kind === "update" ? "Bad AMTM update replaced " : "Altered copy replaced ") + d.sig_restored + " - shown until IOCMON is restarted";
   byid("b_auth").style.display = badscript || badpage || showrest ? "flex" : "none";
   byid("a_authack").style.display = showrest ? "" : "none";
@@ -2183,10 +2183,111 @@ function initial() {
 <div id="footer"></div>
 </body>
 </html>
-<!-- Signed: 2026-12-06 15:44:33 UTC (v1.7.0) -->
+<!-- Signed: 2026-12-09 03:11:51 UTC (v1.7.1) -->
+<!--
+#-----BEGIN ML-DSA-87 SIGNATURE-----
+#jvKqTf0SBxTmb1MrX+6YcNXFsQ1IjXdQWk6lxE/Y2sPez2OTRiGHVtfVueUNloNa
+#7WK9QBf+hO6eXJ8/ju2ZszD8xX7qm0pmLJL62qwap3XBo0lF2w/ORbfgDlGfdCb6
+#K7HOgph5qxM9KCzH2/Uut7fBv1ULKr7t0knsL2oGalRN1PHy5L7C5jSZhMVQChpR
+#7DFJWDsG6HGvDDvNwv3YU9WZlVJGRY712OoSN57ET43/gBgrl2wGap8ROsxrEhsZ
+#2+v6Mx+n74TuvSoSmSRriSdszQIm8PiWV/N3sGUQrbeEDRUAL8g9BK6w3jsVhWS1
+#+AGx5pLBb8ai1IQ9r9Gq8byOwBKLsyK+fnzYARvxx5Ui0uynhSb5yFuPI9sWYbth
+#z2ITTc0xq/PnYMjlxYv8iUh379JW6f/T0eLjrPIs9/WQInj7X+4YMVXjTBSoblnN
+#D14H0s+Z2mii6fCKtapLzAz7LKC5FIuyFomcjV018ldFUpM9CzXfWEKUIfwksHRG
+#h9NJF+8jjQGNVSGPQeSNdo2nvFt1pKsMMcvWDd/o0L/5osJpTlejiuwZ8ecj15gf
+#OQZQfExkGY0AdloyK49z8y78fl8d8WjAxywP5q4QUBQcz7Xl2do9tZ2Px49sYJLs
+#rCgHOPWO0phWcfnQvZURAoRxlXB3p7N2zEjJkZL4LnmEZiYdCqgVZaZd6BCPfv7X
+#1ci3nqUAkqY3U5SnvvBDzMlOrKEhifzIx+A3Qedni5pjhifNnzUhrESUq5jlmt9L
+#kB3U4U/jUL7XabBIUZkWtjrl/IxTWSTAz68FL4+Tv7y0UiLbCaJLh9C1/3elk0OK
+#1ScadLC6/iFiX5BDMEG3fWvRuRtKE25NcZG5EKfvjgJ/tXsyso0HXgioAGsfc90f
+#/nopF2jdAkBvBojioSypNLfFgPkdl/t+dFvaDvsas11xZ32rPJ37T0AOgBvRSGOY
+#tzh42YPOX6t0o4QbpnJFiGYIp8cT307TzJOsTqSa7tGFAEwAIpxvOfRQShYmZzb5
+#D8gPCxjlpfO+ajDxyEG+4mAk7ntt0JcbX6QnRXB5c87M6vj1prUTAkRSVD9gMT6P
+#Pv6WxTzWF28Z3PkgWEI1Zdj5qdXLhDaxzV+mEhdkfZwfFQ7swm4dBeXC38eR8bPA
+#AZQ20hdP5sLYJigTVi8qUn2MKGij+581OYN+x/ID3xjHR+dFIaZ+c1419y1Jwfum
+#Sg1ZpAWzyxzqDwf5lC3L7pU2M3aAlfE7Wk9Jpy1HmjGDVmsdHDjKGbBOsxZCoU50
+#OgqoR3rWLqJoh5Z8NPUF9YLeTkVhAZQy4lOy0uwPLTwvgX5sVhIQEO+EzQ+nZfcu
+#GqTPYJ/p0sWRYkOgGOiYE5mvnJnTMu8O0+vGCP9mpojtbDlyttsHb4EAcTXiQbqM
+#WqdqWZuV33uLObLN3rIBLG0AXYSaGWnj7mXHJURloE1spadWrbcFyjoG7QJYBeKz
+#fsuGpeokmMcAj1SyGqTMeWTsKVbqlcy0myeb61gye4ynvOAwhu3tgse9ZOUm3P7Z
+#Zpl1GbQxKGUlMM86ioa6Bzawjw//MsEYuC+rP1IxJfVa+Hcdp4mSBtv7ex5nC6AD
+#rEVQnLDZSMbEtSRzpovSCTTS27KLndL8/S+0/qejZsNNI9NzWWztmfDmSlcwqATd
+#z2EAeRmixmvh4I64APIX7IkMSM3MfFuUAolKB7oa137/fIhDp8ZPIrvFcWpT0Cz5
+#8JRppiEHMwQAQxU4xeKZT3rGHmv7SD84KodmkVw5CaEWoh/Xtf74LXTg2511ZD3V
+#o2uwPn+yYkCTDfw79IwyngvhnjoZvhQMAIMdFKkK0SveLU/ohE1k7OBtsGlync90
+#AHVZGj186eog+OrsHwNfLzYqGWMyD7887SWPph7GXqmKvEvfY3MtS0d0Ar5EXm+B
+#RQKtsCGj+RzmLMvnS7gbTS2h3mJwhHqUuXEU/BYE4tvUwLuhZ9eVgwwUTY0URJGB
+#tue1/QcrKoeArNstfkn6DY48rzRwRS9kLe3lmy+MgYwueKIVic0iAARVunS6EogB
+#5PU9Ua29QId0ArtuatGKuRQNQdoQDa+yPbC7YYocQ02RIBH8fBy0mvLHamDyviT/
+#o1lnoQ/ewk4Sa82fbJsiHHazXEmegTUYP+CM4UFwUCE2PmTI+/ueLDlTjd+GVceL
+#g3uJcCg3Zse+UGjcAhI03zzmhbkW/Qfpg+PmFr/9zpFaDzLghZ2Q697zaW2VwJbx
+#yXZH7aSNfu5DQuvm0V5wjhg0P8VE4GpIjHgGrDv9ZwpPgpK7thuFR7k3NlTFNrOL
+#9EwArrn/vJtF/i9+2FLX/H4O80KULJmC9MLDxVWLKCt6iwfHgtyGXQ2C4hgmAuM6
+#ap493rW/b39iP9P8pKauoxIPS6gAbs3pglxTl/TPCS1ixdTpeccmWLjR3hcCfjF2
+#7qxCoPZc+S4DDrwBYsfsCTtAjVUX1RHYOf8jI771/TsC4faP2EV5s9/vL1l8nXrU
+#9LzglkZgOKdO08eapWzlCWt/oCrh5bZ8zmVvCk5Noo+cRrOcfbW4jgvODEjDZ0RL
+#QBGCfqh79WWhQnMa/6rv/Rd+5TAEUuEssJ4OzmR4WRBaVkq+FOb4mW1V66oBbI42
+#u+y1iNteS4uoknoD+siYGe/jxE5r6iLgoM0Tidax/pDk9NSYxQKLuE0L3bUSi+u2
+#Gg5Oe6KsI7oLhVqNq515InEof8MicUNZtvpEkRSRGjFSGCww2kxttNuF5ECkMuh+
+#fi722IfxA58chsVKdFmVTegW3DTP/mChp7TVz0yvLwlHMlqggt1EwfZbWkrYShLo
+#efmqt4o6zMR9Nd/fLtDThjql0Lb6nzC8sj6aX7eZsME3EPRr+6bvN1t4ha8jF2hy
+#kEe0tR8pzI/JP/Qz9STwu6QJ6FZwm25Z1PTWQP/VkVXsR7ybvzgG8zRMMiJgjro3
+#xgUnrXv3UL3QrjRhJzWD/mhy6Xso9pggr17W0A89Sf7dGe013iNcfWR4JpRqMWg+
+#cEQ6qpew+8x2juoY2djg+Fp1ZlPTGQjbl7mW1EAaFPBnGclZ7z8oan9GvplBhlzX
+#UuS8JunjDe1sHyxiNXm57yU74+PQ+/bkTd7xvzTB7vXm5K2Rj8N/dX4h4MbJSdDn
+#hH00guwlv+lrCyt/tdHJWyeAz5oWdo3mA+mkUiKc3dlHf7sHCOHW+/bGVHsZP/vI
+#/khvKFvhm+88nxQ0QWbUvIT59AThrdHze1SkS2s3bvVrUkGjR6CmiWEGNk/oNAlh
+#ew7mLGKCI/WD1C9yxDrv623tagW3g9lJk82E5HB2H5Vu5hGI3zAfro0uHdVxD6jk
+#CkL/saaA1P8/xLgaho0NPh8LVCySU3dXHtXvXu0gH4ugVeE9UE2y+kK2wqzefMA/
+#U9ibzfrRzZlrdm8H3jW5Dj2tkSRXRamhQIrP1fCEcbgzWmb6VmEPh06b4d6SGGKg
+#5LfsWjqhHepKj07IgXwpTLtXQPkkp5p46mU8Evh/zdw2E7Lf7bOCm8TCBc1Q4n7I
+#MO70DKZXhngNGwXUCIvMrYLBpGE8mzQm/T90uAyfaKJMrlByPblt7fl3UfrI2SXd
+#Z20DgT16qFGP1TLI3/8OEYF0Yoh7wW7aFM0qDqKzmRPUP9Kf3N3aMpP+8gdYfi95
+#6FTqICc+vIUtxGdXsv2UL0ioyBRnmcC3YhWOYBTEyaDJ2oVGciYPym4E27sCq/sl
+#V7XlR8GyMwdM3WeLjmJI7a8MRVbUBH7aYSTJooU95IO/QZcC/9YxAYkeJ/H7uFCh
+#npc7kbaVpewpDN0U8x7dmaxMtYleAi97HNoVXabO94uV4YpJ4rHSpaLhJ3qHueNR
+#12e9ISMgtvb1GNVl6j9emOGXuN2iYjPPKSIPV65nE2OpYDUg/I8ZkPImeYXsjijj
+#vqMjYQI+w+VQ8yW9/P8XZqwtjDeTfzlYjwaQoXAYXQCdTrnQGqnvLvjMNnVbuuXF
+#xsL3l5vyLBkm7YZP3I16THlonmEjTz+IdoCA4wa484mnJ26rYaKbPxl8XPXGqzJo
+#EtNEGPWcvHtLW4ImC4pgvQfnPmvE7I01nQbueQozBK/lTsWKSpwSu9CoeTjWiUW/
+#0Wqc5xe/1pF0+rGNF6lufCJyA6nQ3tbdI/h0H0//IvNCaNcU+eXEF/KqE96wC0df
+#VZe7zgaTId+Xrm9oX6aqtSEg6LI58yWFfeCjO3OSKiamhPg1Z7pH31m6miS8u1Di
+#VDgBxxOAn04sZbAu/15ROyoBOcGJ+3A3ns5r7VMgwl9XI72cdapCDRP1nUFMfuna
+#APpjhvzq18/zdSW5sj3mNVCMBkwTDIoq6XtOfhteIoHf+drtwkmP1p6voXw7Lvqh
+#TeGz3KEFU2+rHThujNu/2Pa/S6TE+oh4SBlD2kyqiHR97gf8VaJOI04lzPQ0N/va
+#X7+qDUCOsJTBj11KcmBBzmgkeTz9eThcczXkvW2IWC/Jzag8Royj1CoVVwJoydp7
+#+H1qf62K/IMLpotwrfdSolGX9u/S5QpMcB1gTf/un7sk2HN4fomGsdyjkzAMYzGN
+#UjhwrGeqE88jgX0aalR1HV1gaOC7LW1NA4N6GE0cOdD5fKhxxLsMNy2sYzf3lFRE
+#ssi7N+yK7RpbVzlOTuhq5br0ljn7sZrdlt6doLX5g0J20ErE0qOWu0PDmTTSv3qs
+#TaQ9bNeXIDE+/Jx0IRcoDV9faNYWaYducP4PxbLEPLIBB1g5Pwcsw3gH1ZntqVqp
+#nv3kiB3YYVuOTJ60SUXlDeFMtMrwKEBj9x0pEsIIqDx6wnzuNMTNUutyqAxJsCbg
+#zKSUHqdOj8BzYVYmrb5tFyG08bQAoRJisstuFD9Z8tsRW3Mt7AWUFEIxR1H6ZNpa
+#/JAlARyhCQaCL9W9VRL1TQq/4LAweYi2i/Tr0dAVn/rRaDDcQYGXtE68FlFXuYXN
+#evBPwGh1twMN6jsEnapJmBghj1vE6maNrI2ld84EE6GYzO/J3vH+cAMNXI/g9HSu
+#pD84m5ognDqJi+YKLXuCry/OfYumf7Gmp21jIpRy8Hlh+o//MBt9OBseuU6SP59m
+#eOn0dNbeCP8KkOAWiSoWrbbrUcEhk5qYrGeXSFxJ3OCpJh+Ta5nD9GvQalUy4CEN
+#JMgDqzzz8y2lF/N/UyfsMxpBhEFW2bI+DXzweoNvAydQfrrI8MByCiAvBZ11u9Es
+#iPvza4i75EcZp/0MLVO8/DVIkdzOd5t5qtNfmhbiYnkyjWzmlsFjJiIwAFo5mtCG
+#QRF4MX0+UDvJjhuw7JWJLB8v9oYRemwiBTtd7Aal/UqwLeKLMaPavsjUyqKFvSpQ
+#hgvL8vBxz8f+OfSBzacyaSfAMEeCMGfhProsCEiPTF1IL7KEyhKBu2e3szDMGHHT
+#8u/3l1V9aGVWPNvAiDnCEKSVk33F31WbZh7VDdgLK63nZBS+ISvyVnrTShjt1xwG
+#oBUYiQ+tnnofv8m/5ehFTQno+JnuaDjSYCFG842pwkN30zATrnrFYFAmlX9gtaxa
+#yXee826bTnmZuvnsKYNLr8R/KXy+9BU86AGSDsGT6vmNoO7KWnM7ZhOA47u1a336
+#Hm0TQT+n/S69JbFdYfZj7kPtkNwLnQUDlLPKJkIKl/WrhJLBnNLI1Do1fHigkEX8
+#3QHaZ5d95AYLFueGQLE0GZJQHYJ3sW+5FSnRnyKgRMKJ1vYh3ZbsLddSG68tD9La
+#/rd9j6FhqKzCDHG7qF8WC8oB25kRa8tghreqlZ2k8J6ZvYIJnIB3xOKkEu1QixjA
+#dLrKbTfqaSedlT/x2Ze/P/51z9muPu4Wjy1hrp25lq0pIR+sWB3uBv5dg0o8x0R3
+#W6okfrb002wTGlM/OglHpeKpFbghPkDCT364+hvOpaDzWMq6m5J6s4hZ9HxfO+lY
+#JSGMq3WiDXpF1J0nPGezuj/+uVhTG1ZF88quS/SMXkH7jlVMCm+mehE3GMCNEZky
+#mrEkoabHAfnkntj3eaTpsArPBcsDPKtcUadVfKWDjVOoVtDfrPErKPg5768YGCru
+#6ozJYyJG9+bg6O4gSPGBSgDjWphpl6tidQnrkmwuLSUVNlFqpORfYXB5sMTM1ub8
+#/QIQIy09TprI8fIiVFmcxdLZJ3afruA6amwnKXF8qKrN9hRAXqz0AAAAAAAAAAAA
+#AAAAAAAAAAAAAAAGERsiJyoyNw==
+#-----END ML-DSA-87 SIGNATURE-----
+-->
 <!--
 #-----BEGIN SIGNATURE-----
-#MEYCIQD7Ae1RBz6Rw939s4H46etPrxNIvjq6xZsRhdLzesCONQIhAKBG7NZTBmlU
-#QY9UGVK/mtEa+tMl7hPSE+zfECJZxzwc
+#MEYCIQCYbfrpWghE9oiufGw3pJL0j4bod7EeyImaLDOUFtMiMwIhAM0VcY4/DjDx
+#TBDim6TJSfOVfvyahXVmtotERnHzHW9Z
 #-----END SIGNATURE-----
 -->

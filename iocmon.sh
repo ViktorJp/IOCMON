@@ -1,9 +1,9 @@
 #!/bin/sh
 # ============================================================================================================================
 # iocmon.sh - Asus-Merlin Firmware Security-Intelligence Monitor
-# Version: 2.2.2
+# Version: 2.3.0
 # Sibling to BACKUPMON, STUNMON, TAILMON, VPNMON-R3, RTRMON, KILLMON, ECLIPSEMON, WXMON and PWRMON
-# Last Updated: 2026-Dec-06
+# Last Updated: 2026-Dec-08
 # ============================================================================================================================
 #
 # Description:
@@ -53,7 +53,8 @@
 #   /tmp/iocmon_devnames                                                : LAN address to device name list, from the router's client list (RAM)
 #   /tmp/iocmon_lastscan                                                : when the monitor last finished a scan, shown in the daily summary (RAM)
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/geoip.txt                   : Threat View IPv4 country table built monthly from IPLocate.io (CC BY-SA 4.0)
-#   /tmp/iocmon_addonsig                                                : last Kairos/Astraea signature check results, re-checked when either file changes (RAM)
+#   /tmp/iocmon_addonsig                                                : last Kairos/Astraea signature check results (.sig and .sig2), re-checked when a file changes (RAM)
+#   /jffs/addons/iocmon.d/addon_pq.ok                                   : Kairos/Astraea copies whose post-quantum .sig2 matched, so a restart needn't check it again
 #   /jffs/addons/iocmon.d/iocmon.sh.verified                            : last copy of this script that passed its release signature check (restored if an update fails)
 #   /jffs/addons/iocmon.d/relsig_alerted                                : script/page copies already alerted as not authenticated
 #   /tmp/iocmon_relsig                                                  : last release signature check results for this script and the web page (RAM)
@@ -134,7 +135,7 @@ doScriptUpdateFromAMTM=true
 
 # -------------------------------------------------------------------------------------------------------------------------
 # Static Variables - please do not change
-version="2.2.2"
+version="2.3.0"
 apppath="/jffs/scripts/iocmon.sh"  # this script's own deployed path
 addonsdir="/jffs/addons/iocmon.d"  # JFFS-side control/config directory
 config="/jffs/addons/iocmon.d/iocmon.cfg"  # persisted key=value config file
@@ -148,8 +149,8 @@ restartpendingfile="/jffs/addons/iocmon.d/restart_pending"  # presence = -autoup
 relsigbackup="/jffs/addons/iocmon.d/iocmon.sh.verified"  # last copy of this script that passed the release signature check, restored if a later copy fails it
 relsigalerted="/jffs/addons/iocmon.d/relsig_alerted"  # "name|md5" of copies already alerted as not authenticated, so each copy alerts once
 relsigrestoredfile="/tmp/iocmon_relsig_restored"  # "owner pid or next|version|date|kind|acknowledged 0/1" of an altered copy replaced by the verified copy
-relsigstate="/tmp/iocmon_relsig"  # "name|md5|state|signed|fingerprint|reason|time" of the last script/page signature checks, RAM only
-relsigopensslpaths="/usr/sbin/openssl /usr/bin/openssl /opt/bin/openssl"  # where an openssl for the release signature check is looked for (any version)
+relsigstate="/tmp/iocmon_relsig"  # "name|md5|state|signed|fingerprint|reason|time|pq|kind" of the last script/page signature checks (pq 1 = ML-DSA-87 checked), RAM only
+relsigopensslpaths="/usr/sbin/openssl /usr/bin/openssl /opt/bin/openssl"  # where an openssl for the release signature check is looked for (any version checks ECDSA; 3.5+ also ML-DSA-87, preferred)
 iocmonhomeurl="https://github.com/ViktorJp/IOCMON"  # official source named in the authenticity warning
 dropbearseenfile="/jffs/addons/iocmon.d/dropbear_seen.db"  # ledger of dropbear failure lines already logged/counted - stays on JFFS deliberately
 httpdseenfile="/jffs/addons/iocmon.d/httpd_seen.db"  # ledger of httpd auth-failure lines already counted
@@ -159,7 +160,7 @@ seenalertsramfile="/tmp/iocmon_seen_alerts.db"  # alert dedup records kept in RA
 skynetimportlimit=900  # seconds a Skynet import may run before IOCMON stops it
 skynetremovelimit=180  # seconds one Skynet rule removal may run before IOCMON stops it
 feedslockwarnmins=60  # minutes after which a skipped refresh logs the running one as possibly stuck
-webuiversion="1.7.0"  # web interface page version this script expects
+webuiversion="1.7.1"  # web interface page version this script expects
 webuirecentdays=14  # days of each log published for the page's normal view
 webuirecentrows=2000  # most rows of each log published for the normal view
 webuifullrows=20000  # most rows loaded by Full History
@@ -278,8 +279,11 @@ kairosstatusfile="/tmp/kairos/status"  # Kairos's key=value state (time, dns, up
 selfqseenfile="/tmp/iocmon_selfq_seen"  # "name epoch" of set-aside lookups already logged, so each is logged once per 6 hours
 astraeaintelfile="/tmp/iocmon_astraea_intel"  # "target<TAB>verdict<TAB>reason" of recent Astraea verdicts, RAM only, for alert emails
 addonsignkey="MCowBQYDK2VwAyEAnVDrNhELRjzx0WqOEvgPyzBU3SQXQCjYUW0czBEwqlg="  # Kairos/Astraea author's Ed25519 release key (SHA-256 64c3886c...454059)
-addonsigstate="/tmp/iocmon_addonsig"  # "name|md5 of script+sig|ok/bad/nosig/noossl|reason" of the last signature checks, RAM only
-addonopensslpaths="/opt/bin/openssl /usr/sbin/openssl /usr/bin/openssl"  # where an OpenSSL 3 able to check Ed25519 signatures is looked for
+addonpqkey="7d0e66c3a2c77719332da923848b412de6f9c1bc53f64cc2c5409527d949ee10"  # Kairos/Astraea author's SLH-DSA-SHA2-128s (post-quantum) release key, hex, for each release's .sig2
+addonpqpem="MDAwCwYJYIZIAWUDBAMUAyEAfQ5mw6LHdxkzLakjhItBLeb5wbxT9kzCxUCVJ9lJ7hA="  # the same key as OpenSSL reads it (PEM body)
+addonpqkeep="/jffs/addons/iocmon.d/addon_pq.ok"  # "ok sha256 sig-md5 key" of add-on copies whose .sig2 matched, so a restart doesn't run the slow awk check again
+addonsigstate="/tmp/iocmon_addonsig"  # "name|md5 of script+sig+sig2|ok/bad/nosig/nosig2/noossl/unchecked|reason" of the last signature checks, RAM only
+addonopensslpaths="/opt/bin/openssl /usr/sbin/openssl /usr/bin/openssl"  # where an OpenSSL 3 able to check Ed25519 (and 3.5+ SLH-DSA) signatures is looked for
 astraealogmark="# Astraea: site names for certificate checks"  # marker line Astraea writes above its own log-queries in dnsmasq.conf.add
 aghyamlpaths="/opt/etc/AdGuardHome/AdGuardHome.yaml /opt/etc/AdGuardHome.yaml /jffs/addons/AdGuardHome.d/AdGuardHome.yaml"
 phmethod="api"                  # primary Pi-hole: api = read its v6 query API, log = read its pihole.log
@@ -797,6 +801,68 @@ releasepubkeys()
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGzro3IzeUaM8MtRs8Q6HzIV9EtOD
 T5B6NSALL88fLmRYMaSOokJU9i50RnKM7gvcB/I1SSK0WbGhSPNFaeSUuw==
 -----END PUBLIC KEY-----
+-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEX6RnCKn+9zvzU0uPgGtGS3ljUIoFvd4J
+rj50ziVB5vazMzOoNWL9eQnM+TjmLtY7phWjSGaL7Xgw6FYD/1tRVLwnBb+ePx1k
+s9EjdsnuaV0MHSzYmw+HNmjlZ+mL5tub
+-----END PUBLIC KEY-----
+-----BEGIN PUBLIC KEY-----
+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
+lr/jNY/SUSHy4RbDA6I3yzq0OQowOA==
+-----END PUBLIC KEY-----
 IOCMONKEYS
 }
 
@@ -823,16 +889,19 @@ relsigkeysfrom()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# releasesigverify $1=file $2=sh|asp $3=key file returns 0 valid, 1 not valid, 2 no openssl, 3 no signature, 4 no key, setting relsigfp/relsigsigned/relsigerr
+# releasesigverify $1=file $2=sh|asp $3=key file returns 0 valid, 1 not valid, 2 no openssl, 3 no signature, 4 no key; a trusted ML-DSA-87 key must match where openssl reads it (relsigfp/relsigkind/relsigpq/relsigpqfp/relsigsigned/relsigerr)
 
 releasesigverify()
 {
-  local f="$1" t="$2" keys="$3" o n start d="/tmp/iocmon_relsig.$$" i rc=1
-  relsigfp=""; relsigsigned=""; relsigerr=""
+  local f="$1" t="$2" keys="$3" o b n start d="/tmp/iocmon_relsig.$$" i k kind dg po rc=1 pq=0 pe pb ps
+  relsigfp=""; relsigpqfp=""; relsigpq=""; relsigkind=""; relsigsigned=""; relsigerr=""
   grep -q '^-----BEGIN PUBLIC KEY-----$' "$keys" 2>/dev/null || { relsigerr="this copy of IOCMON holds no release key"; return 4; }
   n="$(grep -n '^#-----BEGIN SIGNATURE-----$' "$f" 2>/dev/null | head -n 1 | cut -d: -f1)"
   [ -n "$n" ] || { relsigerr="it has no release signature"; return 3; }
   o="$(relsigopenssl)" || { relsigerr="no openssl on this router can check it"; return 2; }
+  for b in $relsigopensslpaths; do
+    [ -x "$b" ] && "$b" list -signature-algorithms 2>/dev/null | grep -q 'ML-DSA-87' && { o="$b"; break; }
+  done
   start="$n"
   [ "$t" = "asp" ] && start=$((n - 1))
   rm -rf "$d"
@@ -849,17 +918,54 @@ releasesigverify()
     if [ -s "$d/inner" ] && ! grep -qv '^#' "$d/inner" && [ "$(tail -n 1 "$d/inner")" = "#-----END SIGNATURE-----" ] && cat "$d/body" "$d/block" | cmp -s - "$f"; then
       sed '1d;$d;s/^#//' "$d/inner" | "$o" base64 -d > "$d/sig" 2>/dev/null
       awk -v d="$d" '/^-----BEGIN PUBLIC KEY-----$/ { c++ } c { print > (d "/k" c) }' "$keys"
+      cp "$d/body" "$d/pqbody"
+      pe="$(grep -c '' "$d/body")"
+      if [ "$t" = "asp" ]; then [ "$(sed -n "${pe}p" "$d/body")" = "-->" ] && pe=$((pe - 1)) || pe=0; fi
+      if [ "$pe" -ge 1 ] && [ "$(sed -n "${pe}p" "$d/body")" = "#-----END ML-DSA-87 SIGNATURE-----" ]; then
+        pb="$(head -n "$pe" "$d/body" | grep -n '^#-----BEGIN ML-DSA-87 SIGNATURE-----$' | tail -n 1 | cut -d: -f1)"
+        ps="${pb:-0}"
+        if [ "$t" = "asp" ]; then [ "$ps" -gt 1 ] && [ "$(sed -n "$((ps - 1))p" "$d/body")" = "<!--" ] && ps=$((ps - 1)) || ps=0; fi
+        if [ "$ps" -ge 1 ] && ! sed -n "${pb},${pe}p" "$d/body" | grep -qv '^#'; then
+          head -n "$((ps - 1))" "$d/body" > "$d/pqbody"
+          sed -n "$((pb + 1)),$((pe - 1))p" "$d/body" | sed 's/^#//' | "$o" base64 -d > "$d/pqsig" 2>/dev/null
+        fi
+      fi
+      grep -q '^MIIKMjALBglghkgBZQMEAxMDggoh' "$keys" && relsigpq=0
       relsigerr="its signature does not match: it was changed after signing, or was not signed with the IOCMON release key"
-      for i in 1 2 3 4 5 6; do
-        [ -s "$d/k$i" ] || break
-        if [ -s "$d/sig" ] && "$o" dgst -sha256 -verify "$d/k$i" -signature "$d/sig" "$d/body" >/dev/null 2>&1; then
-          rc=0
-          relsigerr=""
-          relsigfp="$("$o" pkey -pubin -in "$d/k$i" -outform DER 2>/dev/null | "$o" dgst -sha256 2>/dev/null | tr -d '\r' | sed 's/.*= *//')"
-          relsigsigned="$(tail -n 1 "$d/body" | tr -d '\r' | sed -n 's/^#Signed: \(.*\)$/\1/p; s/^<!-- Signed: \(.*\) -->$/\1/p')"
-          break
+      for i in 1 2 3 4 5 6 7 8; do
+        k="$d/k$i"
+        [ -s "$k" ] || break
+        case "$("$o" pkey -pubin -in "$k" -text -noout 2>/dev/null)" in
+          *ML-DSA-87*) kind=mldsa87 ;;
+          *Modulus*) kind=rsa ;;
+          *P-384*|*secp384r1*) kind=p384 ;;
+          *) kind=ec ;;
+        esac
+        if [ "$kind" = "mldsa87" ]; then
+          pq=1
+          if [ "$relsigpq" != "1" ] && [ -s "$d/pqsig" ] && "$o" pkeyutl -verify -pubin -inkey "$k" -rawin -in "$d/pqbody" -sigfile "$d/pqsig" >/dev/null 2>&1; then
+            relsigpq=1
+            relsigpqfp="$("$o" pkey -pubin -in "$k" -outform DER 2>/dev/null | "$o" dgst -sha256 2>/dev/null | tr -d '\r' | sed 's/.*= *//')"
+          fi
+          continue
+        fi
+        [ "$rc" -eq 0 ] && continue
+        dg="sha256"; po=""
+        [ "$kind" = "p384" ] && dg="sha384"
+        [ "$kind" = "rsa" ] && po="-sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:32"
+        if [ -s "$d/sig" ] && "$o" dgst -"$dg" -verify "$k" $po -signature "$d/sig" "$d/body" >/dev/null 2>&1; then
+          rc=0; relsigkind="$kind"
+          relsigfp="$("$o" pkey -pubin -in "$k" -outform DER 2>/dev/null | "$o" dgst -sha256 2>/dev/null | tr -d '\r' | sed 's/.*= *//')"
         fi
       done
+      if [ "$rc" -eq 0 ] && [ "$pq" -eq 1 ] && [ "$relsigpq" != "1" ]; then
+        rc=1; relsigfp=""; relsigpq=""; relsigkind=""
+        relsigerr="its post-quantum (ML-DSA-87) signature is missing or does not match"
+      fi
+      if [ "$rc" -eq 0 ]; then
+        relsigerr=""
+        relsigsigned="$(tail -n 1 "$d/pqbody" | tr -d '\r' | sed -n 's/^#Signed: \(.*\)$/\1/p; s/^<!-- Signed: \(.*\) -->$/\1/p')"
+      fi
     fi
   fi
   rm -rf "$d"
@@ -875,6 +981,17 @@ relsiglog()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
+# relsigpqnote prints what the last check did with the post-quantum signature, for a log line (nothing when no ML-DSA-87 key is trusted)
+
+relsigpqnote()
+{
+  case "$relsigpq" in
+    1) printf ' and its ML-DSA-87 signature (key %.16s...)' "$relsigpqfp" ;;
+    0) printf '; its ML-DSA-87 signature was not checked: this router has no OpenSSL 3.5' ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
 # relsiggate $1=new file $2=sh|asp $3=description [$4=restore $5=fallback copy $6=kind] checks a new copy with this copy's key(s): 1 = refused
 
 relsiggate()
@@ -887,7 +1004,7 @@ relsiggate()
   rm -f "$keys"
   relsiggaterc="$rc"
   case "$rc" in
-    0) relsiglog "INFO" "The $what passed the release signature check (key $(printf '%.16s' "$relsigfp")..., signed ${relsigsigned:-at an unknown time})."
+    0) relsiglog "INFO" "The $what passed the release signature check (key $(printf '%.16s' "$relsigfp")...$(relsigpqnote), signed ${relsigsigned:-at an unknown time})."
        return 0 ;;
     1) h="$(md5sum < "$f" 2>/dev/null | cut -d' ' -f1)"
        if [ "$4" != "restore" ]; then
@@ -996,16 +1113,16 @@ relsigrestoredack()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# relsigsave $1=name $2=md5 $3=state $4=signed $5=fingerprint $6=reason replaces that name's line in the state file
+# relsigsave $1=name $2=md5 $3=state $4=signed $5=fingerprint $6=reason $7=pq (1, 0 or empty) $8=key kind (ec, p384, rsa) replaces that name's line in the state file
 
 relsigsave()
 {
-  { grep -v "^$1|" "$relsigstate" 2>/dev/null; printf '%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" "$5" "$(printf '%s' "$6" | tr '|' '/')" "$(date +'%H:%M')"; } > "$relsigstate.$$"
+  { grep -v "^$1|" "$relsigstate" 2>/dev/null; printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" "$5" "$(printf '%s' "$6" | tr '|' '/')" "$(date +'%H:%M')" "$7" "$8"; } > "$relsigstate.$$"
   mv -f "$relsigstate.$$" "$relsigstate"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# relsigfield $1=script|page $2=field number prints that field of the last check (3 state, 4 signed, 5 key, 6 reason, 7 time)
+# relsigfield $1=script|page $2=field number prints that field of the last check (3 state, 4 signed, 5 key, 6 reason, 7 time, 8 pq, 9 key kind)
 
 relsigfield()
 {
@@ -1034,7 +1151,7 @@ relsigcheck()
   rc=$?
   rm -f "$keys"
   case "$rc" in 0) st="ok" ;; 1) st="bad" ;; 2) st="noossl" ;; 3) st="unsigned" ;; *) st="nokey" ;; esac
-  relsigsave "$name" "$h" "$st" "$relsigsigned" "$relsigfp" "$relsigerr"
+  relsigsave "$name" "$h" "$st" "$relsigsigned" "$relsigfp" "$relsigerr" "$relsigpq" "$relsigkind"
   [ "$name" = "script" ] && [ "$st" = "ok" ] && relsigsavebackup
   if [ "$name" = "script" ] && [ "$st" = "bad" ] && [ -s "$relsigbackup" ] && ! cmp -s "$f" "$relsigbackup" && relsigrestore ""; then
     restored=1
@@ -1043,7 +1160,7 @@ relsigcheck()
   fi
   [ "$oldh" = "$h" ] && [ "$olds" = "$st" ] && return 0
   case "$st" in
-    ok) relsiglog "INFO" "The $label passed its release signature check (key $(printf '%.16s' "$relsigfp")..., signed ${relsigsigned:-at an unknown time})." ;;
+    ok) relsiglog "INFO" "The $label passed its release signature check (key $(printf '%.16s' "$relsigfp")...$(relsigpqnote), signed ${relsigsigned:-at an unknown time})." ;;
     noossl) relsiglog "WARNING" "The $label could not be authenticated: $relsigerr." ;;
     bad|unsigned)
       if [ "$restored" -eq 1 ]; then
@@ -1109,17 +1226,33 @@ relsigshort()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# relsigdashprep sets relsigr1-3, the dashboard's three Authenticity lines beside Filesystem Integrity
+# relsigmethods $1=pq (1, 0 or empty) $2=key kind $3=plain prints the signature methods that authenticated the script, coloured unless $3 is plain
+
+relsigmethods()
+{
+  local k g="$CGreen" y="$CYellow" c="$CClear"
+  [ "$3" = "plain" ] && { g=""; y=""; c=""; }
+  case "$2" in p384) k="ECDSA P-384" ;; rsa) k="RSA-PSS" ;; *) k="ECDSA P-256" ;; esac
+  case "$1" in
+    1) printf '%s' "${g}ML-DSA-87 + $k${c}" ;;
+    0) printf '%s' "${g}$k${c} ${y}(ML-DSA-87 unchecked: no OpenSSL 3.5)${c}" ;;
+    *) printf '%s' "${g}$k${c}" ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# relsigdashprep sets relsigr1-4, the dashboard's four Authenticity lines beside Filesystem Integrity
 
 relsigdashprep()
 {
-  local ss ps sd sf st sw
+  local ss ps sd sf st sw sq
   ss="$(relsigfield script 3)"; ps="$(relsigfield page 3)"
-  sd="$(relsigfield script 4)"; sf="$(relsigfield script 5)"; st="$(relsigfield script 7)"
+  sd="$(relsigfield script 4)"; sf="$(relsigfield script 5)"; st="$(relsigfield script 7)"; sq="$(relsigfield script 8)"
   sw="$ss"
   case "$ss" in bad|unsigned) ;; *) relsigrestoredactive && sw="restored" ;; esac
   relsigr1="${CWhite}IOCMON Authenticity:${CClear} script [$(relsigword "$sw")] | web ui [$(relsigword "$ps")]"
-  relsigr2=""; relsigr3=""
+  relsigr2=""; relsigr3=""; relsigr4=""
+  [ "$ss" = "ok" ] && relsigr4="${CWhite}Methods:${CClear} $(relsigmethods "$sq" "$(relsigfield script 9)")"
   if [ "$sw" = "restored" ]; then
     if [ "$relsigrestkind" = "update" ]; then relsigr2="${CRed}Bad AMTM update replaced ${relsigrestwhen}${CClear}"; else relsigr2="${CRed}Altered copy replaced ${relsigrestwhen}${CClear}"; fi
     [ "$ss" = "ok" ] && relsigr3="${CWhite}Signed:${CClear} ${CGreen}${sd:-unknown}${CClear}"
@@ -1190,6 +1323,7 @@ relsigpublish()
   echo "sig_signed=$(relsigfield script 4)"
   echo "sig_key=$(relsigfield script 5 | cut -c1-16)"
   echo "sig_checked=$(relsigfield script 7)"
+  [ "$(relsigfield script 3)" = "ok" ] && echo "sig_methods=$(relsigmethods "$(relsigfield script 8)" "$(relsigfield script 9)" plain)"
   echo "sig_url=$iocmonhomeurl"
   if relsigrestoredactive; then
     echo "sig_restored=$relsigrestwhen"
@@ -7181,6 +7315,175 @@ addonsigverify()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
+# addonslhawk $1=bits|arith prints an SLH-DSA-SHA2-128s verifier in awk, from Kairos 1.1.1 (Copyright (C) 2026 Steve Mason; SPDX-License-Identifier: MIT; see LICENSE-THIRD-PARTY)
+
+addonslhawk()
+{
+  if [ "$1" = bits ]; then cat <<'SLHOPS'
+function bxor(a, b) { return xor(a, b) }
+function band(a, b) { return and(a, b) }
+function bor(a, b) { return or(a, b) }
+function bnot32(a) { return 4294967295 - a }
+function shr(a, n) { return rshift(a, n) }
+function shl32(a, n) { return and(lshift(a, n), 4294967295) }
+SLHOPS
+  else cat <<'SLHOPS'
+function bt(   i, j, x, y, k, r, s, t) { for (i = 0; i < 256; i++) for (j = 0; j < 256; j++) { x = i; y = j; r = 0; s = 0; t = 1
+    for (k = 0; k < 8; k++) { if (x % 2 != y % 2) r += t; if (x % 2 == 1 && y % 2 == 1) s += t; x = int(x / 2); y = int(y / 2); t *= 2 }
+    XT[i * 256 + j] = r; AT[i * 256 + j] = s } BTOK = 1 }
+function bxor(a, b,   r, m, i) { if (!BTOK) bt(); r = 0; m = 1; for (i = 0; i < 4; i++) { r += XT[(a % 256) * 256 + (b % 256)] * m; a = int(a / 256); b = int(b / 256); m *= 256 } return r }
+function band(a, b,   r, m, i) { if (!BTOK) bt(); r = 0; m = 1; for (i = 0; i < 4; i++) { r += AT[(a % 256) * 256 + (b % 256)] * m; a = int(a / 256); b = int(b / 256); m *= 256 } return r }
+function bor(a, b) { return bxor(a, b) + band(a, b) }
+function bnot32(a) { return 4294967295 - a }
+function shr(a, n) { return int(a / (2 ^ n)) }
+function shl32(a, n) { return (a * (2 ^ n)) % 4294967296 }
+SLHOPS
+  fi
+  cat <<'SLHCORE'
+function hinit(   i, c) { HX = "0123456789abcdef"; for (i = 0; i < 16; i++) { c = substr(HX, i + 1, 1); HV[c] = i; HV[toupper(c)] = i }
+  split("1116352408 1899447441 3049323471 3921009573 961987163 1508970993 2453635748 2870763221 3624381080 310598401 607225278 1426881987 1925078388 2162078206 2614888103 3248222580 3835390401 4022224774 264347078 604807628 770255983 1249150122 1555081692 1996064986 2554220882 2821834349 2952996808 3210313671 3336571891 3584528711 113926993 338241895 666307205 773529912 1294757372 1396182291 1695183700 1986661051 2177026350 2456956037 2730485921 2820302411 3259730800 3345764771 3516065817 3600352804 4094571909 275423344 430227734 506948616 659060556 883997877 958139571 1322822218 1537002063 1747873779 1955562222 2024104815 2227730452 2361852424 2428436474 2756734187 3204031479 3329325298", KK, " ")
+  split("1779033703 3144134277 1013904242 2773480762 1359893119 2600822924 528734635 1541459225", IV0, " ") }
+function w2h(v) { return sprintf("%04x%04x", int(v / 65536), v % 65536) }
+function h2w(s) { return ((((((HV[substr(s,1,1)] * 16 + HV[substr(s,2,1)]) * 16 + HV[substr(s,3,1)]) * 16 + HV[substr(s,4,1)]) * 16 + HV[substr(s,5,1)]) * 16 + HV[substr(s,6,1)]) * 16 + HV[substr(s,7,1)]) * 16 + HV[substr(s,8,1)] }
+function rotr(x, n) { return bor(shr(x, n), shl32(x, 32 - n)) }
+function compress(blk,   i, t, a, b, c, d, e, f, g, h, s0, s1, ch, mj, t1, t2) {
+  for (i = 0; i < 16; i++) W[i] = h2w(substr(blk, i * 8 + 1, 8))
+  for (i = 16; i < 64; i++) {
+    s0 = bxor(bxor(rotr(W[i-15], 7), rotr(W[i-15], 18)), shr(W[i-15], 3))
+    s1 = bxor(bxor(rotr(W[i-2], 17), rotr(W[i-2], 19)), shr(W[i-2], 10))
+    W[i] = (W[i-16] + s0 + W[i-7] + s1) % 4294967296 }
+  a = ST1; b = ST2; c = ST3; d = ST4; e = ST5; f = ST6; g = ST7; h = ST8
+  for (i = 0; i < 64; i++) {
+    s1 = bxor(bxor(rotr(e, 6), rotr(e, 11)), rotr(e, 25))
+    ch = bxor(band(e, f), band(bnot32(e), g))
+    t1 = (h + s1 + ch + KK[i + 1] + W[i]) % 4294967296
+    s0 = bxor(bxor(rotr(a, 2), rotr(a, 13)), rotr(a, 22))
+    mj = bxor(bxor(band(a, b), band(a, c)), band(b, c))
+    t2 = (s0 + mj) % 4294967296
+    h = g; g = f; f = e; e = (d + t1) % 4294967296; d = c; c = b; b = a; a = (t1 + t2) % 4294967296 }
+  ST1 = (ST1 + a) % 4294967296; ST2 = (ST2 + b) % 4294967296; ST3 = (ST3 + c) % 4294967296; ST4 = (ST4 + d) % 4294967296
+  ST5 = (ST5 + e) % 4294967296; ST6 = (ST6 + f) % 4294967296; ST7 = (ST7 + g) % 4294967296; ST8 = (ST8 + h) % 4294967296 }
+function stset(s) { ST1 = h2w(substr(s,1,8)); ST2 = h2w(substr(s,9,8)); ST3 = h2w(substr(s,17,8)); ST4 = h2w(substr(s,25,8)); ST5 = h2w(substr(s,33,8)); ST6 = h2w(substr(s,41,8)); ST7 = h2w(substr(s,49,8)); ST8 = h2w(substr(s,57,8)) }
+function stget() { return w2h(ST1) w2h(ST2) w2h(ST3) w2h(ST4) w2h(ST5) w2h(ST6) w2h(ST7) w2h(ST8) }
+function sha2(x, st, pre,   n, bits, i, pad) {
+  stset(st); n = length(x) / 2; bits = (n + pre) * 8
+  pad = x "80"; while ((length(pad) / 2) % 64 != 56) pad = pad "00"
+  pad = pad w2h(int(bits / 4294967296)) w2h(bits % 4294967296)
+  for (i = 1; i <= length(pad); i += 128) compress(substr(pad, i, 128))
+  return stget() }
+function sha(x) { return sha2(x, IVH, 0) }
+function z(n,   s) { s = ""; while (n-- > 0) s = s "0"; return s }
+function th(ad, m) { return substr(sha2(ad m, MID, 64), 1, 32) }
+function b1(v) { return sprintf("%02x", v) }
+function b4(v) { return w2h(v) }
+function adc(lay, tr, typ, kp, w2, w3) { return b1(lay) tr b1(typ) b4(kp) b4(w2) b4(w3) }
+function trhex(hi, lo,   l32) { l32 = (hi % 32) * 134217728 + lo; return w2h(int(hi / 32)) w2h(l32) }
+function bin2int(s,   i, v) { v = 0; for (i = 1; i <= length(s); i++) v = v * 2 + substr(s, i, 1); return v }
+function hex2bin(s,   i, o, v, j, t) { o = ""; for (i = 1; i <= length(s); i++) { v = HV[substr(s, i, 1)]; t = ""; for (j = 0; j < 4; j++) { t = (v % 2) t; v = int(v / 2) } o = o t } return o }
+function hexint(s,   i, v) { v = 0; for (i = 1; i <= length(s); i++) v = v * 16 + HV[substr(s, i, 1)]; return v }
+function wotspk(sig, msg, lay, tr, kp,   i, cs, dg, c, x, j, tmp, d) {
+  cs = 0; for (i = 1; i <= 32; i++) cs += 15 - HV[substr(msg, i, 1)]
+  cs = cs * 16; dg = msg substr(sprintf("%04x", cs), 1, 3)
+  tmp = ""
+  for (i = 0; i < 35; i++) { d = HV[substr(dg, i + 1, 1)]; x = substr(sig, i * 32 + 1, 32)
+    for (j = d; j < 15; j++) x = th(adc(lay, tr, 0, kp, i, j), x)
+    tmp = tmp x }
+  return th(adc(lay, tr, 1, kp, 0, 0), tmp) }
+function xmsspk(idx, sx, msg, lay, tr,   node, auth, j, ti) {
+  node = wotspk(substr(sx, 1, 35 * 32), msg, lay, tr, idx); auth = substr(sx, 35 * 32 + 1)
+  ti = idx
+  for (j = 0; j < 9; j++) {
+    if (int(idx / (2 ^ j)) % 2 == 0) { ti = int(ti / 2); node = th(adc(lay, tr, 2, 0, j + 1, ti), node substr(auth, j * 32 + 1, 32)) }
+    else { ti = int((ti - 1) / 2); node = th(adc(lay, tr, 2, 0, j + 1, ti), substr(auth, j * 32 + 1, 32) node) } }
+  return node }
+function forspk(sf, md, tr, kp,   i, idx, sk, auth, node, j, ti, roots, bits) {
+  roots = ""; bits = hex2bin(md)
+  for (i = 0; i < 14; i++) {
+    idx = bin2int(substr(bits, i * 12 + 1, 12))
+    sk = substr(sf, i * 13 * 32 + 1, 32); auth = substr(sf, i * 13 * 32 + 33, 12 * 32)
+    ti = i * 4096 + idx; node = th(adc(0, tr, 3, kp, 0, ti), sk)
+    for (j = 0; j < 12; j++) {
+      if (int(idx / (2 ^ j)) % 2 == 0) { ti = int(ti / 2); node = th(adc(0, tr, 3, kp, j + 1, ti), node substr(auth, j * 32 + 1, 32)) }
+      else { ti = int((ti - 1) / 2); node = th(adc(0, tr, 3, kp, j + 1, ti), substr(auth, j * 32 + 1, 32) node) } }
+    roots = roots node }
+  return th(adc(0, tr, 4, kp, 0, 0), roots) }
+function hx2(v) { return substr("0123456789abcdef", int(v / 16) + 1, 1) substr("0123456789abcdef", v % 16 + 1, 1) }
+function b64h(s,   i, n, c, v, b, p, o) { o = ""; n = length(s); v = 0; b = 0
+  for (i = 1; i <= n; i++) { c = substr(s, i, 1); if (c == "=") break
+    if (!(c in B6T)) return "x"
+    v = v * 64 + B6T[c]; b += 6
+    if (b >= 8) { b -= 8; p = 2 ^ b; o = o hx2(int(v / p)); v = v % p } }
+  return o }
+function txth(s,   i, o) { o = ""; for (i = 1; i <= length(s); i++) { if (!(substr(s, i, 1) in CHT)) return "x"; o = o hx2(CHT[substr(s, i, 1)]) } return o }
+BEGIN { for (i = 0; i < 64; i++) B6T[substr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", i + 1, 1)] = i
+  for (i = 33; i < 127; i++) CHT[sprintf("%c", i)] = i
+  hinit(); IVH = ""; for (i = 1; i <= 8; i++) IVH = IVH w2h(IV0[i]) }
+$1 == "P" { PK = tolower($2) } $1 == "S" { SG = tolower($2) } $1 == "M" { MS = tolower($2) }
+$1 == "B" { SG = b64h($2) } $1 == "T" { MS = txth($2) "0a" }
+END {
+  if (length(PK) != 64 || length(SG) != 15712 || PK ~ /[^0-9a-f]/ || SG ~ /[^0-9a-f]/ || MS ~ /[^0-9a-f]/) { print "bad"; exit }
+  seed = substr(PK, 1, 32); root = substr(PK, 33, 32)
+  stset(IVH); compress(seed z(96)); MID = stget()
+  R = substr(SG, 1, 32); sf = substr(SG, 33, 14 * 13 * 32); sht = substr(SG, 33 + 14 * 13 * 32)
+  mp = "0000" MS
+  inner = sha(R seed root mp)
+  dg = substr(sha(R seed inner "00000000") sha(R seed inner "00000001"), 1, 60)
+  md = substr(dg, 1, 42)
+  tb = substr(hex2bin(substr(dg, 43, 14)), 3); hi = bin2int(substr(tb, 1, 27)); lo = bin2int(substr(tb, 28, 27))
+  leaf = hexint(substr(dg, 57, 4)) % 512
+  node = forspk(sf, md, trhex(hi, lo), leaf)
+  for (j = 0; j < 7; j++) {
+    node = xmsspk(leaf, substr(sht, j * 44 * 32 + 1, 44 * 32), node, j, trhex(hi, lo))
+    leaf = lo % 512; lo = (hi % 512) * 262144 + int(lo / 512); hi = int(hi / 512) }
+  print (node == root ? "ok" : "bad") }
+SLHCORE
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# addonpqverify $1=script $2=.sig2 returns 0 valid, 1 not valid, 2 not checked, 3 no file: the SLH-DSA signature over the script's SHA-256 line, reason in addonsigerr
+
+addonpqverify()
+{
+  local d="/tmp/iocmon_addonpq.$$" h b c g w=arith r=2 pem
+  addonsigerr=""
+  [ -s "$2" ] || { addonsigerr="no post-quantum signature file ($2)"; return 3; }
+  h="$(sha256sum "$1" 2>/dev/null | cut -c1-64)"
+  case "$h" in ????????????????????????????????????????????????????????????????) ;; *) h="$("${addonossl:-openssl}" dgst -sha256 -r "$1" 2>/dev/null | cut -c1-64)" ;; esac
+  case "$h" in *[!0-9a-f]*|"") addonsigerr="could not hash $1"; return 2 ;; esac
+  rm -rf "$d"
+  mkdir -p "$d" || { addonsigerr="could not create $d"; return 2; }
+  tr -d '\r\n ' < "$2" > "$d/s.b64"
+  if [ "$(wc -c < "$d/s.b64" | tr -d ' ')" != "10476" ] || grep -q '[^A-Za-z0-9+/=]' "$d/s.b64"; then
+    rm -rf "$d"; addonsigerr="$2 is not a valid post-quantum signature file (damaged or the wrong file)"; return 1
+  fi
+  c="$h $(md5sum < "$d/s.b64" | cut -c1-32) $addonpqkey"
+  if grep -qx "ok $c" "$addonpqkeep" 2>/dev/null; then rm -rf "$d"; return 0; fi
+  echo "$h" > "$d/m"; echo "0$h" > "$d/n"
+  pem="$addonpqpem"
+  printf '%s\n' "-----BEGIN PUBLIC KEY-----" "$(printf '%s' "$pem" | cut -c1-64)" "$(printf '%s' "$pem" | cut -c65-)" "-----END PUBLIC KEY-----" > "$d/k"
+  for b in $addonopensslpaths; do
+    [ -x "$b" ] && "$b" list -signature-algorithms 2>/dev/null | grep -qi 'SLH-DSA-SHA2-128s' || continue
+    "$b" base64 -d -A -in "$d/s.b64" -out "$d/s" 2>/dev/null && [ "$(wc -c < "$d/s" | tr -d ' ')" = "7856" ] &&
+      "$b" pkeyutl -verify -pubin -inkey "$d/k" -rawin -in "$d/m" -sigfile "$d/s" >/dev/null 2>&1 &&
+      ! "$b" pkeyutl -verify -pubin -inkey "$d/k" -rawin -in "$d/n" -sigfile "$d/s" >/dev/null 2>&1 && r=0
+    break
+  done
+  if [ "$r" != "0" ]; then
+    awk 'BEGIN { if (xor(5, 3) == 6 && and(6, 3) == 2 && xor(4294967295, 1) == 4294967294 && and(lshift(2147483649, 1), 4294967295) == 2 && rshift(4294967295, 31) == 1 && or(2147483648, 1) == 2147483649) exit 0; exit 1 }' 2>/dev/null && w=bits
+    addonslhawk "$w" > "$d/v.awk"
+    g="$( { printf 'B %s\n' "$(cat "$d/s.b64")"; printf 'T %s\n' "$h"; printf 'P %s\n' "$addonpqkey"; } | awk -f "$d/v.awk" 2>/dev/null)"
+    case "$g" in ok) r=0 ;; bad) r=1 ;; *) r=2 ;; esac
+  fi
+  case "$r" in
+    0) [ -d "${addonpqkeep%/*}" ] && { tail -n 9 "$addonpqkeep" 2>/dev/null; echo "ok $c"; } > "$d/keep" && mv -f "$d/keep" "$addonpqkeep" ;;
+    1) addonsigerr="the post-quantum signature does not match: the script was changed after signing, or was not signed with the original author's release key" ;;
+    *) addonsigerr="the post-quantum signature check could not run (awk failed)" ;;
+  esac
+  rm -rf "$d"
+  return "$r"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
 # addonsigsave $1=name $2=hash $3=result $4=reason replaces that add-on's line in the signature state file ($3 empty removes it)
 
 addonsigsave()
@@ -7190,7 +7493,17 @@ addonsigsave()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# addoncheck $1=kairos|astraea [$2=cycle] verifies the installed script against its .sig once per change, logging and alerting when that changes
+# addonverifyboth $1=script returns 0 when its .sig (Ed25519) and .sig2 (SLH-DSA) both match, else 1 bad, 2 no OpenSSL 3, 3 no .sig, 4 no .sig2, 5 .sig2 not checked
+
+addonverifyboth()
+{
+  addonsigverify "$1" "$1.sig" || return $?
+  addonpqverify "$1" "$1.sig2"
+  case "$?" in 0) return 0 ;; 1) return 1 ;; 3) return 4 ;; *) return 5 ;; esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# addoncheck $1=kairos|astraea [$2=cycle] verifies the installed script against its .sig and .sig2 once per change, logging and alerting when that changes
 
 addoncheck()
 {
@@ -7205,28 +7518,30 @@ addoncheck()
     grep -q "^$name|" "$addonsigstate" 2>/dev/null && addonsigsave "$name"
     return 1
   fi
-  h="$(cat "$script" "$sig" 2>/dev/null | md5sum | cut -d' ' -f1)"
+  h="$(cat "$script" "$sig" "$sig"2 2>/dev/null | md5sum | cut -d' ' -f1)"
   rec="$(grep "^$name|" "$addonsigstate" 2>/dev/null | tail -n 1)"
   oldh="$(echo "$rec" | cut -d'|' -f2)"; oldr="$(echo "$rec" | cut -d'|' -f3)"
-  if [ -n "$rec" ] && [ "$oldh" = "$h" ] && { [ "$oldr" != "noossl" ] || [ "$2" != "cycle" ]; }; then
+  if [ -n "$rec" ] && [ "$oldh" = "$h" ] && { [ "$2" != "cycle" ] || { [ "$oldr" != "noossl" ] && [ "$oldr" != "unchecked" ]; }; }; then
     [ "$oldr" = "ok" ]; return
   fi
-  addonsigverify "$script" "$sig"; rc=$?
+  addonverifyboth "$script"; rc=$?
   if [ "$rc" -eq 1 ]; then
     sleep 5
-    h2="$(cat "$script" "$sig" 2>/dev/null | md5sum | cut -d' ' -f1)"
+    h2="$(cat "$script" "$sig" "$sig"2 2>/dev/null | md5sum | cut -d' ' -f1)"
     [ "$h2" = "$h" ] || return 1
-    addonsigverify "$script" "$sig"; rc=$?
+    addonverifyboth "$script"; rc=$?
   fi
-  case "$rc" in 0) r="ok" ;; 1) r="bad" ;; 2) r="noossl" ;; *) r="nosig" ;; esac
+  case "$rc" in 0) r="ok" ;; 1) r="bad" ;; 2) r="noossl" ;; 3) r="nosig" ;; 4) r="nosig2" ;; *) r="unchecked" ;; esac
   addonsigsave "$name" "$h" "$r" "$addonsigerr"
   [ "$oldh" = "$h" ] && [ "$oldr" = "$r" ] && { [ "$r" = "ok" ]; return; }
   ver="$(sed -n 's/^version=\([0-9][0-9.]*\)$/\1/p' "$script" 2>/dev/null | head -n 1)"
   case "$r" in
-    ok) echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: $label ${ver:+v$ver }at $script passed its release signature check - $label integration is in use." >> "$logfile" ;;
-    bad) printf '%s %s IOCMON[%s] - WARNING: %s\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "Possible compromised or forked version of $label found at $script and ignored: $addonsigerr. Reinstall $name.sh and $name.sh.sig from the original release." >> "$logfile"
+    ok) echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: $label ${ver:+v$ver }at $script passed its release signature checks (Ed25519 and SLH-DSA post-quantum) - $label integration is in use." >> "$logfile" ;;
+    bad) printf '%s %s IOCMON[%s] - WARNING: %s\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "Possible compromised or forked version of $label found at $script and ignored: $addonsigerr. Reinstall $name.sh, $name.sh.sig and $name.sh.sig2 from the original release." >> "$logfile"
          raisealert "fsintegrity" "$script" "addon-signature" "$label script failed its release signature check (possible compromised or forked version) - $label integration ignored" "$script-$h" ;;
-    nosig) echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: $label at $script has no signature file ($sig), so it can't be verified as the original release (possible fork or unsigned copy) - $label integration ignored. Reinstall $name.sh and $name.sh.sig from the original release." >> "$logfile" ;;
+    nosig) echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: $label at $script has no signature file ($sig), so it can't be verified as the original release (possible fork or unsigned copy) - $label integration ignored. Reinstall $name.sh, $name.sh.sig and $name.sh.sig2 from the original release." >> "$logfile" ;;
+    nosig2) echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: $label at $script has no post-quantum signature file (${sig}2), so it can't be fully verified as the original release - $label integration ignored until it is there. $label fetches a missing one by itself, or reinstall $name.sh, $name.sh.sig and $name.sh.sig2." >> "$logfile" ;;
+    unchecked) printf '%s %s IOCMON[%s] - WARNING: %s\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "$label integration ignored for now: $addonsigerr. It is tried again next cycle." >> "$logfile" ;;
     noossl) echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: $label integration ignored: no OpenSSL 3 on this router can check its release signature. Fix: opkg install openssl-util" >> "$logfile" ;;
   esac
   [ "$r" = "ok" ]
@@ -7264,6 +7579,8 @@ addonstatus()
     ok) echo -e "${CGreen}verified${CClear}" ;;
     bad) echo -e "${CRed}NOT the original - ignored${CClear}" ;;
     nosig) echo -e "${CYellow}no .sig file - ignored${CClear}" ;;
+    nosig2) echo -e "${CYellow}no .sig2 file - ignored${CClear}" ;;
+    unchecked) echo -e "${CYellow}not checked yet - ignored${CClear}" ;;
     noossl) echo -e "${CYellow}no OpenSSL 3 - ignored${CClear}" ;;
     *) echo -e "${CDkGray}not checked yet${CClear}" ;;
   esac
@@ -14256,7 +14573,7 @@ fsdashline()
   local right="" plain
   plain="$(stripansi "$1")"
   fsdashrow=$((fsdashrow + 1))
-  case "$fsdashrow" in 1) right="$relsigr1" ;; 2) right="$relsigr2" ;; 3) right="$relsigr3" ;; esac
+  case "$fsdashrow" in 1) right="$relsigr1" ;; 2) right="$relsigr2" ;; 3) right="$relsigr3" ;; 4) right="$relsigr4" ;; esac
   if [ -z "$right" ]; then
     [ -z "$1" ] && return 0
     echo -e "${InvGreen} ${CClear} $1"
@@ -14390,7 +14707,7 @@ renderdashboard()
   else
     fsdashline "  ${CYellow}No scan has run yet (next check due within ${fsintegrityhrs}h, or press (I) to run one now).${CClear}"
   fi
-  while [ "$fsdashrow" -lt 3 ]; do fsdashline ""; done
+  while [ "$fsdashrow" -lt 4 ]; do fsdashline ""; done
   echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
 
   if [ "$alertviewmode" = "dropbear" ]; then
@@ -14611,8 +14928,107 @@ done
 
 exit 0
 
-#Signed: 2026-12-06 15:44:37 UTC (v2.2.2)
+#Signed: 2026-12-09 03:11:58 UTC (v2.3.0)
+#-----BEGIN ML-DSA-87 SIGNATURE-----
+#5x+HlbqFn2bEv0z9GqNAvDcr4zRdawbupsk65tunQEM0ONOVoIUWgLBSlAxDdVBk
+#XHc6jK7eN0Fs0AtCSvuhFi5nXZHet3B4CzCGVYG3GaaHiwOolpzkOLMIvU86vNzO
+#kegnWth0mUStpJ/eCG73r2FGCWeiOfKvz05qNrEee9USsEmiElxilfek8AO6ljpN
+#vAQZ/Ea1pb0zcVLTypMzsibVukXEIy4RNBMj8zMgLw6q737Sf4FHlfp8BazyQmaE
+#BqL8jz2LvgykflF9Yx1c8AZQL/ZRzYetH8b3wGaqkpiVuULxuNlCWzj5DY8Fl1zm
+#z05v8kxC5zXepitSU6jU1eEC2wnZZ45EXBvmY+8W9j4La18llCgMnPevugd12mrW
+#+4qWOZrWxmnSxKIIA8bAdMa++xjt17ADWFaiBW3D9QkA/v/nqThJtTHU4uNw83bZ
+#d+euk4D000NTg2Eyxuc/8UQMyb7A5XWoKz0d45xBY9pcJqcd4G7hPaxXAXcXOv9I
+#6nbcnXwl27XtgYJJnN8WGXz9kxgBd6X7/agkB3jzUOkLg/NTm2hiRTZEB2NSeNTT
+#4igleFYLJYBonWoMa1JvIO9XMBo6Pb0VC0sGGUUTylvnP0LAr7HbJ5uhQChimQD/
+#PMs7h90Q0BMOntBhyKP7RYNsGPVnY7g/+NgOWguEA+z0TGaemr489Om/GrrqlB6c
+#atp7M64gB/Sy+q5z8xF/kjADmuUq7ryw7sYfFZkphF/2UKrZdY3+cAv7+7w5mnG6
+#HIA73OxztlEhXa+d5DFVgXFcAD/5d6LYO88hgb7TaYg8EkKN1Av7v9TzGz/PNMpX
+#d3BNi0uuxqbl1i5E8d+NPG+vR/MYxAQthkVGS/NeMB+mZxCqRtykyMYXeo/XcC7J
+#XTjO34DlilvqnzIpsleZ/FpkxzB+q0XsWDcF6fWQ6sgLyyPeQ9tp0OzXQFcP/WpA
+#yTtvYmiZFXoIhZBw5/GFNbTg8aEbJ86xwG8tI5E+fHhFJAum5Ji35H+5kfz/4M8U
+#Diayet0s3YvqCQeHs505X8OJ6d1kphRfUQY/HarWjqv1mEpyjVvk6G9PiVrH+TIJ
+#6MVS2GYud4s6NIAt3E0k6wUyyVCTVmS51EpUXfQPZ0eeD9pZ3C0KWs9MNKH+VlE0
+#B4ws8SiQbpXbjzZT5Kk5rLLzjN5bMwVa44biEjBJVcwYdH0tKqrHekiYroa0eITx
+#gfwh+ZpNfHIGvtGjlexdATRTlCRBxXraW98Rv5Y7Blb9IKaQfSh/pqCg17vklvhi
+#Fh5k2TdnQ4VuwASbcDlgmV7cZQ9jHWPRYXSATJ44ZQs0O0qWHMMhDYOiW1qWx5S7
+#3BWouYfQ/B/deCpA4rk/QbWeU0CepIDYVyrc9ZyXJlkDBj2n2+q3FL8dhww9vCLm
+#KZRILENKONv/egbvJPVuJD+MxTF/pMQ2im7Z2onpqz+In1mB8TMghM9e12GEYQfg
+#KiW+wJo0Ga3pTIWCwvMZ3nzdqZgpPI/U7hD8rflKcmqMsRvQDUtrPbiHLQbCp5tn
+#mCaCO80Rb7+CBapRzfxZ24HOQVTNRNwNY/xuAZY6YzRAeaaxWeJPPc/+5HeAwFo3
+#1M04S1LFjo1GAZqC16xNF6pMKZCalHoLfIH6T3TmN1Ki47ght9hMXewyChRtLNKj
+#wwC0yYbCsXQprQVQfoer2jgfHf9fQ2U8MjkKZjxMGd5ytS0ZBb6ZDtGWSn0GNQKC
+#2GWz5XsjVyru2+LHZo7RO7lzFK0dW2ZZQgKINCpsSp404hSz5eclJnWhYNOAgEng
+#njYS+7Tdmqb/8Ckjw+LfKt1LeeVyeGEQ/6oMOonKGLUWzn4LG9JCJOyaPV06NR5u
+#ED1jn5H/boi3S7YlXKak17VArru056ewBTwAWQQwn0oy0bw4655qQ0vWo5X1FMuH
+#w9DK39R/szI1BWStrESSEYkYxuLQEArGzgIWdRlfvNqgGUlaw/zJQCaMUZheNuMM
+#R/jA5fBRWWHAPIwJ5bvUGUrjGblfrDYxI3I422txranbKRZ8ayjhnMPnU3gF0TfW
+#E4r6jdKu3qqeKLEiMpUIRY4j+BdDjek+JBKBjN66CRKTHgQYWjP+f+HUU1iS/fIf
+#sKWYDPN5b7ybjcBEEa91QaUE9Po4+6KXWxUak/K2SjQTi/EfG5Q/LEd1BAKlBjYn
+#f+hbZUkFC1BTu3PPIPbWD7xZLavTpon3EvTESKE2BdNkz7GY5XtA7U4FU7pt8lWg
+#AIFwzpEkbqDXTpZPmuyxeO4EhPKO3SMIGIKCh7NnHzhqRar6U9yZU+EfOsNvCivN
+#WC8ZVQjJAiS5pvZCKwzdEPAGl96c7LzueW0GD71Zp9uPBgh57oBPWIbzNg9w+4+g
+#/BbMj14efGK/lGWpC26BpY9HWIYFm9S/TEHfYQpUMTg+FcyZwIErfXmNoW1E6iuc
+#bq2LPtrv/10TutMUr0DJvixGibBj5oB4scOrlZQ3n5TLRGs/x/ohOEMqBsmym75E
+#kl3+Q4bP2/IC8hxTakMF+u7MmzLSKB1PhftDmZPA8yY6nRhYHuvPnARzjl2MUNPT
+#ZFlcxlQg+0rDUEfUkHXZTbNq/VwcZlJGCh+IiU6h3agAm1zvBlxLZq6XZW1C+XEk
+#yvPWqc59s2eRVcLDIIKddo6iEl56IP8rXJyfdeuWwR3B1dB+YOTpLnm1GOot6TC+
+#iN+F/7H5tZs3msrraI93+rmJraA/bahNH74guq1mHunfGfS5CNAo/qKz0snktTYa
+#R/V1YKVmg419nr0tBXPAN1S3WTMEFMlVaVaTch+50bp7I3h4RTi2i9HIrq7IVYY5
+#1vVnuYO9CipTRiYAqeEyJYlOJRcLbaS/TyylPQuKS0p8hxDB/bhxcr7wGFM7ZzNp
+#Rrqg+A8U5xqqP0IzNMsgH2OTb3Axep1aM+OUbDoL4OWoFV3BXeb1K48kmVbPbHDv
+#8/SOEyG4iFh+g4RwhOqYSVFjFLqaD534i0QT+t9h6x87ZVQ3ue7Rf48IUy7eFzcl
+#vor/SpIL/W+BpIM3ex9HuVUqdr84SbtrZZDasVWRUAXPTXFTxPMHqU1eKk5hStSs
+#AfP3fkDgg9f0Hc8xg9Qf9AuhDFGj1WpD8hL86chANhYj/QtuWbe76I8Ow0CHnsnA
+#bi1vEq8lQ8/lhfZU3bvJQVlFdQk7zKnWE0w7au0A29LyYype3igo1zYV5Poe4Msi
+#YmEghylt6llLXMpFWi3FlefjVgLmKgvc/le2YVai2S+XedbO591+UWDbYpoM5YnM
+#tZjoWLsaTvnFTip1oacQvvI2z7JviW6PhD4DzVbRaLf0QPKAxi1JV5sQuhnShg+K
+#Pt7eUGV9XFnGlFx7+9h0c7T9MutEAYHcd4sAbkbQ4i/5j8QtdooHtjHHLkMlb/vx
+#/lf8ckmyNlH2R0aOUHytImLEgIdHngDh70ZnjQW+wSeUOPFsSv+hAJulh2A8XK7c
+#vnFiuHHBR0zx2aWdtQZBmEqR+Lp7OqL0Hgqw/UyyRa7v6G+D+AQgQzXfeMOSqWXx
+#Z4qZ8CWMUz64MD0qIHIekj6CdnGLOCZg8ggykOOgciOtKcWVD3wZ/mIcoITmw1sI
+#EGzgGbtQcANuqCjmf0L2/3AHA9wZANAdFI67GDakeXXs4V2qJNAWVZlXtwZ7i+73
+#3OMhsdN2Db4EfpRi6b8Och5x5iLRKSSvCcOCDe0c4bATjpAvQDpNm4Ty/WTpzxHU
+#3+MPAo+kgzTBy/4HrYH/lH1kOuxJ3WqG0nzRL9vvxs7Opbr+ghr/nILBUnQxromy
+#TIcFgnbJKxOdLnDC+NpJ8t7ZCSMFIOwH5HA3RLiAh1Vj6A5DtHLVUav1s+jjZcUe
+#KnpWaOdtr17qkRLVrCWdlTlWR3v+kAKTFF3b9moKb0q2WNnIzmkickW95DTn+caL
+#e6IvnQrc66kQcxK+uDg0vypAuHp1DtgSc5XiOzlNKiHf7CMA9DT+kOJb44m/f4ff
+#/bKlaEvirWTdSK2LLmg1pxCxz8intdd+QmExgX8w9zp0A+DxlDl96UZWac/gqXCm
+#E9TxUNrcs1UuSrp7v+KRZIgPaQMPPk4NWujwJ/qdP5hOBoAh09iUj5k0fU3jeHSq
+#8yWNloyyCh2kCvDj5wdAHMzrqdRjCbcx9Ik5U7C2AVsW4czEUK3/ypUjq76P2gXg
+#6oIr76GEaO8nyMUEIIMjOwY4rAXtikYUAF4f7lAMRDaeEhHl51pJxv6/Y6IqTDZp
+#vu/DGn8GRWWorz5tD0I2cfIURZ9Ow1+XfDrAlyI2dbYy8SpCS6f9QyCp4cNMCYUZ
+#mCRydBzqqNAZNqc7dw+h9ok2vpe2mf1ayHXvTZZxRHxltLbRNIzpnFhe9N5hvnO/
+#5uczQtb26BHpuOwEFM1GsTemACAnrEuAHdQlekMfmCBOkoECrk4BDD6DjDzsTBlq
+#JMXKvvQcycVmI5DSvIHp4cgVxK3oRGVD13LHuFzupxE77Z3AA8w7D2Klm1D0fDBe
+#mu6bEfrcrihLSVChQIdW1jC8Oxq0XJElw0RxKVuZPOcDcB9ineE9Z6uc99654Q3u
+#nScoIdCDlU/hNX0Ho+uJqFqpOHoaPEuPQpGEs6i7GjL0Dl0wyqZPGe172nSJqPs5
+#diVcSAY1rx+MAg+c5l4sHVCOvL4FTVfixrk0mFMcqJqnkUqmNeqbpk4pEAEZncw/
+#zXHr1XhEv174+JvUEPb/xVmrjjdXJabVsAcP10lTlBSvCcjfTjWxB+UMvORECVve
+#lfIgsvoZQgNi4j1YX68ieqDI6aLNbxtEx18FA6hiJNoQ/b3nkAbZOpu96W1QkEXJ
+#B+77By2pyGTYTOw+C3vs3F6B1XRnGDXLG1KGxXsBdYv1F8OKJ9o74QJGEJr5Uk5C
+#/fj1Rqh034s37G1heItJ4FG2yfFpQUb2806oFPTNDmVOJ+vo05MxSQUjzZLDLM+2
+#P/rZd8GvTFPtCr1Y8KBCGRBs6EgaNJJXN7TebZ0cikIL3F+FL9c6bcXzvcNPbpyB
+#MxuSo4TWAIiJpgR1n1t6Cn2Ai+j4eW9Znp/oUBjs/URyzjaay0/EiM/JAKKaCHFN
+#Cff2OTLl+ZxCvzyPn8TXxU5idYASrFKsi/A+ytH7+BHL8nuKY1YXZo6gM9PWzEhJ
+#vhqi2uTbfzjdPzyJEJrOplh0qF18b+hpdTae3tODKKjUpJ2zxpaly1b/+5ONpoya
+#oBT/sPfl4ne2v7dLGGGR9+6gTxgwNgnxOAiRUslBUqTdpav3sZqP8gHhT91Jq1mG
+#djsXg6PfXkGElYyM9q0vwfqKm3r/1yG3nVCv7218y6KZ9GFmiDANZwVOnHG43U8j
+#t7ytUTZIBWNMebYHjrP/ZwTa8rdw21cpH3UUKBJXFoYySZIDI56R1Fp/3TE1JmE5
+#hiQgPpOyBhCJdp19nsn1r2V2pn5l65dYkPIEzSm9hBD7o+Nj2nChH0FuAfl1iugg
+#Gk6lRCLoUC0cQXhS2PwGt6RpQX5WP7HEmBZqd3stFZJ6Tv7PAGBFjKb8IwJLB4SO
+#onqxEdzoysanzCRNSHVpdkEJYidsIICIgwwFEO6Wj2/q6Eg9xLWquh26YiZ89/sS
+#ofSt5Sm/ukX1FJL31lCTW62HecA5t2XhoRldT/rv7s/ohz32QjjeEujQlhFI/AsN
+#4AXD2k5QvW5bYDWHBlwq/uHszFrKVsQ+rP56ieOJdCyCcxrYRIyPmo7thErOcmgX
+#HMjqvIE3Bj1QcwBbGGf2CUpvyMa6zaSQJPGS1YWub7i3KYy0ZrZiBfBb7T3AFm0Z
+#YPNnHGMMUePSGot6sqMBBKyinw10IMT2s0spPEM1whUIPVV6rYR5Gi3G9h+8zDGK
+#mQt7Z2It62NXTCdMLKVQJom15nXFNGyKpzo6iq2GZYshPYR4mFVCoLet1+QGivha
+#3rlodI2gSf7v4L8pfAiocfvyIZrJn47uBzWdj1JEBC+6ILYT5ZYeEP8SbJIiZC5+
+#fO2VygPqlppd+WNED1sbFnWIEBbyuHnHzh3DqN9T4Ax93/rzrEQk7GfjgSJuD7tv
+#UvaFaqqrAZVrlRlkEts1vTj1UuHbJG6jSjPfPabH+PcKUqbYUJvO4OHiCBcnP8IJ
+#HDhLe4ybwBYsPEOlv8Dd/j5dgI2nz9z5HDpuqPwWGRonQYOK0Nn5AAAAAAAAAAAA
+#AAAAAAAAAAAAAAAECg8XICgtNw==
+#-----END ML-DSA-87 SIGNATURE-----
 #-----BEGIN SIGNATURE-----
-#MEQCIC1sosTvoD2kaTxynzzYRp47CczrmKEhcB2fdIKCwHIjAiAmk9qahI6Rq2I9
-#rtwY9EhZfG5UA5neC/suUYnxQ77IcA==
+#MEUCIQD1LgYdhZxfN1z7tJ5ht9puXhe42Zvafz8Q8WH8550xpgIgGWe0pq0bG0Oz
+#x3rxQ0IdZE7NO45w4hCi/AnqPj7wy3w=
 #-----END SIGNATURE-----

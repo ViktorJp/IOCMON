@@ -1,7 +1,7 @@
-# IOCMON v2.2.2
+# IOCMON v2.3.0
 Asus-Merlin IDS/IPS Security Intelligence Monitor
 
-Modified: Dec-06-2026
+Modified: Dec-08-2026
 
 > **License:** GPLv3 with additional terms (§7c/§7e) — see [`NOTICE.md`](./NOTICE.md). The code is free to fork and modify; the name **IOCMON** is reserved for this project — see [`TRADEMARK.md`](./TRADEMARK.md) before publishing a rebrand or fork.
 

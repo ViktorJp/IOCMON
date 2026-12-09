@@ -1,3 +1,13 @@
+v2.3.0    - (December 8, 2026)
+          - MINOR: IOCMON is now Post-Quantum Compliant, and uses the ML-DSA-87 algorithm. This signature
+            method brings IOCMON into compliance with the US CNSA 2.0 mandates. Furthermore, IOCMON is also
+            signed with the interim P-384 ECDSA key, which is used to validate IOCMON on older routers that
+            don't come installed with OpenSSL 3.5 or greater, which is needed to process PQ keys. IOCMON
+            v2.3.0 is considered the "Bridge" version, which still contains the P-256 ECDSA key to validate
+            this script, however, on the next release, the P-384 + ML-DSA-87 methods will take over signature
+            verification, and shortly after that, the P-256 ECDSA key will be deprecated from IOCMON. In the
+            near future, the P-384 ECDSA key will be deprecated when this method has been deemed compromised.
+
 v2.2.2    - (December 6, 2026)
           - PATCH: IOCMON now notices when the USB drive becomes read-only, which could happen after
             experiencing drive or filesystem errors, or even a firmware update. Before, it kept trying to
