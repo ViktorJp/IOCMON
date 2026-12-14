@@ -1,3 +1,10 @@
+v2.3.1    - (TBA)
+          - PATCH: Found that URLhaus kept timing out with a curl error 28. Turns out that it's because not
+            only has its file size grown to 30+MB, but they are also rate limiting the downloads. I am
+            seeing about 160Kbps, along with the fact that IOCMON was cutting off the download after 120s.
+            This value has increased to 600s, and included a small counter/indicator when the feeds update
+            in order to show that it's doing something.
+
 v2.3.0    - (December 8, 2026)
           - MINOR: IOCMON is now Post-Quantum Compliant, and uses the ML-DSA-87 algorithm. This signature
             method brings IOCMON into compliance with the US CNSA 2.0 mandates. Furthermore, IOCMON is also
