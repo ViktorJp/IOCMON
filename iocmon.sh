@@ -1,9 +1,9 @@
 #!/bin/sh
 # ============================================================================================================================
 # iocmon.sh - Asus-Merlin Firmware Security-Intelligence Monitor
-# Version: 2.3.0
+# Version: 2.3.3
 # Sibling to BACKUPMON, STUNMON, TAILMON, VPNMON-R3, RTRMON, KILLMON, ECLIPSEMON, WXMON and PWRMON
-# Last Updated: 2026-Dec-08
+# Last Updated: 2026-Dec-15
 # ============================================================================================================================
 #
 # Description:
@@ -135,7 +135,7 @@ doScriptUpdateFromAMTM=true
 
 # -------------------------------------------------------------------------------------------------------------------------
 # Static Variables - please do not change
-version="2.3.0"
+version="2.3.3"
 apppath="/jffs/scripts/iocmon.sh"  # this script's own deployed path
 addonsdir="/jffs/addons/iocmon.d"  # JFFS-side control/config directory
 config="/jffs/addons/iocmon.d/iocmon.cfg"  # persisted key=value config file
@@ -252,7 +252,7 @@ dnsquerylogkeep=2               # how many rotated generations (dnsmasq_queries.
 enablednstunnel=0               # behavioral DNS-tunneling/exfiltration heuristic (query volume/name-length patterns, not feed-based) - off by default
 dnstunnelsubthreshold=20        # distinct subdomains under one base domain from one source IP, within a single check tick, to flag as possible tunneling
 dnstunnelnamelen=60             # a single query name at or above this length (chars) is flagged on its own, regardless of repetition
-dnssource="auto"                # auto = AdGuard Home when it is running and owns port 53, else dnsmasq | dnsmasq | adguardhome | pihole | technitium
+dnssource="auto"                # auto = AdGuard Home when it is running and owns port 53, else dnsmasq | dnsmasq | nextdns | adguardhome | pihole | technitium
 aghurl=""                       # AdGuard Home web/API base URL - blank = read from AdGuardHome.yaml (http.address)
 aghurl2=""                      # backup AdGuard Home base URL, read only when the first one fails - blank = no backup
 aghcred2=""                     # backup AdGuard Home "user:password" login, encoded the same way as aghcred
@@ -308,6 +308,7 @@ tdincludeblocked=0              # 1 = also check queries Technitium already bloc
 tdpagesize=500                  # queries fetched per Technitium API call
 tdmaxpages=20                   # most Technitium API pages read per cycle before warning about a gap
 tdreplyfile="/tmp/iocmon_td_replies"  # "domain|ip" answers Technitium logged recently, RAM only, for dnsreplyip
+nextdnspidfile="/tmp/nextdns.pid"  # pid file the NextDNS CLI writes while it runs
 tdcursorram="/tmp/iocmon_td_cursor"  # Technitium read position, .1/.2 per server, used only when there is no state folder
 enableconntrackwatch=1          # poll nf_conntrack for IP matches
 ipexceptions=""                 # space-separated single IPs or CIDR ranges never matched against a feed by checkconntrack
@@ -3089,7 +3090,7 @@ vdnsexceptions()
     [ "$entrybudget" -lt 10 ] && entrybudget=10
 
     clear
-    echo -en "${InvGreen} ${InvDkGray}${CWhite} "; padright "${advsettingsmenunum}.2.2 DNS Domain Exceptions" 136; echo -e "${CClear}"
+    echo -en "${InvGreen} ${InvDkGray}${CWhite} "; padright "${advsettingsmenunum}.2.3 DNS Domain Exceptions" 136; echo -e "${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} Choose an entry number to edit it, (a) to add a new entry, (d) to delete one, (t) to edit${CClear}"
     echo -e "${InvGreen} ${CClear} an entry, or (f) to find an entry. Page ${CGreen}${page}${CClear}/${CGreen}${totalpages}${CClear}, ${CGreen}${count}${CClear} entries total.${CClear}"
@@ -3621,6 +3622,21 @@ tdmenutoken()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
+# dnssourcedisp prints the DNS query source as 10.2 item 2 shows it
+
+dnssourcedisp()
+{
+  case "$dnssource" in
+    adguardhome) echo "${CGreen}AdGuard Home${CClear}" ;;
+    dnsmasq) if nextdnsactive; then echo "${CGreen}dnsmasq${CClear} (forwarding to NextDNS)"; else echo "${CGreen}dnsmasq${CClear}"; fi ;;
+    nextdns) if nextdnsactive; then echo "${CGreen}NextDNS${CClear} (read through dnsmasq)"; else echo "${CGreen}NextDNS${CClear} ${CYellow}(not detected - reading dnsmasq)${CClear}"; fi ;;
+    pihole) echo "${CGreen}Pi-hole${CClear}" ;;
+    technitium) echo "${CGreen}Technitium${CClear}" ;;
+    *) if dnsusesagh; then echo "${CGreen}auto${CClear} (AdGuard Home detected)"; elif nextdnsactive; then echo "${CGreen}auto${CClear} (dnsmasq, forwarding to NextDNS)"; else echo "${CGreen}auto${CClear} (dnsmasq)"; fi ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
 # vadvanceddns: feed-based DNS matching (checkdns) plus the behavioral DNS-tunneling/exfiltration heuristic.
 
 vadvanceddns()
@@ -3631,57 +3647,61 @@ vadvanceddns()
     echo -en "${InvGreen} ${InvDkGray}${CWhite} "; padright "${advsettingsmenunum}.2 Advanced Settings - DNS Watch & Tunneling Detection" 136; echo -e "${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} Controls matching DNS lookups against known-malicious-domain feeds, exceptions to that matching, and the separate behavioral heuristic${CClear}"
-    echo -e "${InvGreen} ${CClear} for tunneling/exfiltration. Lookups come from dnsmasq's query log, from AdGuard Home's query log through its API when AdGuard Home${CClear}"
-    echo -e "${InvGreen} ${CClear} answers DNS on this router (item 11; a backup in items 14 and 15 is read only when the first fails), from Pi-hole v6 through its API${CClear}"
-    echo -e "${InvGreen} ${CClear} or its pihole.log (items 17-23), or from Technitium DNS Server through its API (items 24-28). A backup Pi-hole or Technitium server${CClear}"
-    echo -e "${InvGreen} ${CClear} is read every cycle alongside the primary.${CClear}"
+    echo -e "${InvGreen} ${CClear} for tunneling/exfiltration. Item 2 picks where lookups come from: dnsmasq's query log; NextDNS, whose CLI on this router receives each${CClear}"
+    echo -e "${InvGreen} ${CClear} lookup from dnsmasq, so dnsmasq's query log is read (NextDNS's own log is not); AdGuard Home's query log through its API (a backup is${CClear}"
+    echo -e "${InvGreen} ${CClear} read only when the first fails); Pi-hole v6 through its API or its pihole.log; or Technitium DNS Server through its API (a backup${CClear}"
+    echo -e "${InvGreen} ${CClear} Pi-hole or Technitium server is read every cycle alongside the primary). Only the settings for the chosen source are shown below, and${CClear}"
+    echo -e "${InvGreen} ${CClear} every item keeps its number.${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo -e "${InvGreen} ${CClear}"
     dnswatchdisp="$(booleantoyesno "$enablednswatch")"
     if [ "$enablednswatch" -eq 1 ] && ! dnsusesagh && ! dnsusesph && ! dnsusestd && ! dnsquerylogenabled; then dnswatchdisp="${dnswatchdisp} (awaiting dnsmasq query-log setup)"; fi
-    case "$dnssource" in
-      adguardhome) dnssrcdisp="${CGreen}AdGuard Home${CClear}" ;;
-      dnsmasq) dnssrcdisp="${CGreen}dnsmasq${CClear}" ;;
-      pihole) dnssrcdisp="${CGreen}Pi-hole${CClear}" ;;
-      technitium) dnssrcdisp="${CGreen}Technitium${CClear}" ;;
-      *) if dnsusesagh; then dnssrcdisp="${CGreen}auto${CClear} (AdGuard Home detected)"; else dnssrcdisp="${CGreen}auto${CClear} (dnsmasq)"; fi ;;
-    esac
-    aghon=0; [ "$enablednswatch" -eq 1 ] && dnsusesagh && aghon=1
-    if [ "$aghon" -ne 1 ]; then aghdisp="n/a"
-    elif ! aghhaslogin; then aghdisp="${CYellow}<none - required for AdGuard Home>${CClear}"
-    elif aghstatus >/dev/null; then aghdisp="${CGreen}<set> | <connected>${CClear}"
-    else aghdisp="${CYellow}<set> | <not connected>${CClear}"; fi
-    if [ -n "$aghurl" ]; then aghurldisp="${CGreen}${aghurl}${CClear}"; else aghurldisp="${CGreen}auto${CClear} ($(aghapiurl))"; fi
-    if [ "$aghon" -ne 1 ]; then aghdisp2="n/a"
-    elif [ -z "$aghcred2" ]; then aghdisp2="<none>"
-    elif [ -z "$aghurl2" ]; then aghdisp2="${CYellow}<set> | <no address>${CClear}"
-    elif (aghslot=2; aghstatus >/dev/null); then aghdisp2="${CGreen}<set> | <connected>${CClear}"
-    else aghdisp2="${CYellow}<set> | <not connected>${CClear}"; fi
-    aghurl2disp="<none>"; [ -n "$aghurl2" ] && aghurl2disp="${CGreen}${aghurl2}${CClear}"
-    phon=0; [ "$enablednswatch" -eq 1 ] && dnsusesph && phon=1
-    tdon=0; [ "$enablednswatch" -eq 1 ] && dnsusestd && tdon=1
+    dnssrcdisp="$(dnssourcedisp)"
+    dmshow=0; aghshow=0; phshow=0; tdshow=0
+    if dnsusesph; then phshow=1; elif dnsusestd; then tdshow=1; elif dnsusesagh; then aghshow=1; else dmshow=1; fi
+    dmon=0; [ "$enablednswatch" -eq 1 ] && [ "$dmshow" -eq 1 ] && dmon=1
+    aghon=0; [ "$enablednswatch" -eq 1 ] && [ "$aghshow" -eq 1 ] && aghon=1
+    phon=0; [ "$enablednswatch" -eq 1 ] && [ "$phshow" -eq 1 ] && phon=1
+    tdon=0; [ "$enablednswatch" -eq 1 ] && [ "$tdshow" -eq 1 ] && tdon=1
     tunnelon=0; [ "$enablednswatch" -eq 1 ] && [ "$enablednstunnel" -eq 1 ] && tunnelon=1
+    filelogon=0; [ "$dmon" -eq 1 ] && [ "$dnsforcefilelog" -eq 1 ] && filelogon=1
     echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 1)${CClear} : "; padright "Watch DNS lookups for known-malicious domains" 68; echo -e ": $dnswatchdisp"
-    menurow "( 2)" "DNS domain exceptions (logged, never alerted/emailed)" "${CGreen}$(echo "$dnsexceptions" | wc -w | tr -d ' ')${CClear} configured" 68 "$enablednswatch"
-    menurow "( 3)" "Shared-hosting domains (DNS matches logged as Info, not alerted)" "${CGreen}$(echo "$dnssharedhosts" | wc -w | tr -d ' ')${CClear} configured" 68 "$enablednswatch"
-    menurow "( 4)" "Watch for DNS-tunneling/exfiltration patterns (behavioral, no feed)" "$(booleantoyesno "$enablednstunnel")" 68 "$enablednswatch"
-    menurow "( 5)" "  Distinct subdomains/tick under one domain to flag as tunneling" "${CGreen}$dnstunnelsubthreshold${CClear}" 68 "$tunnelon"
-    menurow "( 6)" "  Single query-name length (chars) to flag on its own" "${CGreen}$dnstunnelnamelen${CClear}" 68 "$tunnelon"
-    menurow "( 7)" "DNS query log file (for syslog-ng/scribe; blank = auto-detect)" "${CGreen}${dnslogpath:-auto}${CClear}" 68 "$enablednswatch"
-    filelogon=0; [ "$enablednswatch" -eq 1 ] && [ "$dnsforcefilelog" -eq 1 ] && filelogon=1
-    menurow "( 8)" "Force file-based DNS query detection logging" "$(booleantoyesno "$dnsforcefilelog")" 68 "$enablednswatch"
-    menurow "( 9)" "  Rotate that file once it reaches this size (KB)" "${CGreen}$dnsquerylogmaxkb${CClear}" 68 "$filelogon"
-    menurow "(10)" "  Rotated generations to keep before deleting the oldest" "${CGreen}$dnsquerylogkeep${CClear}" 68 "$filelogon"
-    menurow "(11)" "DNS query source (auto/dnsmasq/AdGuard Home/Pi-hole/Technitium)" "$dnssrcdisp" 68 "$enablednswatch"
-    menurow "(12)" "  AdGuard Home API login" "$aghdisp" 68 "$aghon"
-    menurow "(13)" "  AdGuard Home API address (auto = read from AdGuardHome.yaml)" "$aghurldisp" 68 "$aghon"
-    menurow "(14)" "  Backup AdGuard Home API login (optional)" "$aghdisp2" 68 "$aghon"
-    menurow "(15)" "  Backup AdGuard Home API address (optional)" "$aghurl2disp" 68 "$aghon"
-    menurow "(16)" "  Also check queries AdGuard Home already blocked" "$(booleantoyesno "$aghincludeblocked")" 68 "$aghon"
-    phmenurows 1 "$phon"
-    phmenurows 2 "$phon"
-    menurow "(23)" "  Also check queries Pi-hole already blocked" "$(booleantoyesno "$phincludeblocked")" 68 "$phon"
-    tdmenurows "$tdon"
+    menurow "( 2)" "DNS query source (only its own settings are shown below)" "$dnssrcdisp" 68 "$enablednswatch"
+    menurow "( 3)" "DNS domain exceptions (logged, never alerted/emailed)" "${CGreen}$(echo "$dnsexceptions" | wc -w | tr -d ' ')${CClear} configured" 68 "$enablednswatch"
+    menurow "( 4)" "Shared-hosting domains (DNS matches logged as Info, not alerted)" "${CGreen}$(echo "$dnssharedhosts" | wc -w | tr -d ' ')${CClear} configured" 68 "$enablednswatch"
+    menurow "( 5)" "Watch for DNS-tunneling/exfiltration patterns (behavioral, no feed)" "$(booleantoyesno "$enablednstunnel")" 68 "$enablednswatch"
+    menurow "( 6)" "  Distinct subdomains/tick under one domain to flag as tunneling" "${CGreen}$dnstunnelsubthreshold${CClear}" 68 "$tunnelon"
+    menurow "( 7)" "  Single query-name length (chars) to flag on its own" "${CGreen}$dnstunnelnamelen${CClear}" 68 "$tunnelon"
+    if [ "$dmshow" -eq 1 ]; then
+      menurow "( 8)" "dnsmasq query log file (for syslog-ng/scribe; blank = auto-detect)" "${CGreen}${dnslogpath:-auto}${CClear}" 68 "$dmon"
+      menurow "( 9)" "Force file-based DNS query detection logging" "$(booleantoyesno "$dnsforcefilelog")" 68 "$dmon"
+      menurow "(10)" "  Rotate that file once it reaches this size (KB)" "${CGreen}$dnsquerylogmaxkb${CClear}" 68 "$filelogon"
+      menurow "(11)" "  Rotated generations to keep before deleting the oldest" "${CGreen}$dnsquerylogkeep${CClear}" 68 "$filelogon"
+    fi
+    if [ "$aghshow" -eq 1 ]; then
+      if [ "$aghon" -ne 1 ]; then aghdisp="n/a"
+      elif ! aghhaslogin; then aghdisp="${CYellow}<none - required for AdGuard Home>${CClear}"
+      elif aghstatus >/dev/null; then aghdisp="${CGreen}<set> | <connected>${CClear}"
+      else aghdisp="${CYellow}<set> | <not connected>${CClear}"; fi
+      if [ -n "$aghurl" ]; then aghurldisp="${CGreen}${aghurl}${CClear}"; else aghurldisp="${CGreen}auto${CClear} ($(aghapiurl))"; fi
+      if [ "$aghon" -ne 1 ]; then aghdisp2="n/a"
+      elif [ -z "$aghcred2" ]; then aghdisp2="<none>"
+      elif [ -z "$aghurl2" ]; then aghdisp2="${CYellow}<set> | <no address>${CClear}"
+      elif (aghslot=2; aghstatus >/dev/null); then aghdisp2="${CGreen}<set> | <connected>${CClear}"
+      else aghdisp2="${CYellow}<set> | <not connected>${CClear}"; fi
+      aghurl2disp="<none>"; [ -n "$aghurl2" ] && aghurl2disp="${CGreen}${aghurl2}${CClear}"
+      menurow "(12)" "  AdGuard Home API login" "$aghdisp" 68 "$aghon"
+      menurow "(13)" "  AdGuard Home API address (auto = read from AdGuardHome.yaml)" "$aghurldisp" 68 "$aghon"
+      menurow "(14)" "  Backup AdGuard Home API login (optional)" "$aghdisp2" 68 "$aghon"
+      menurow "(15)" "  Backup AdGuard Home API address (optional)" "$aghurl2disp" 68 "$aghon"
+      menurow "(16)" "  Also check queries AdGuard Home already blocked" "$(booleantoyesno "$aghincludeblocked")" 68 "$aghon"
+    fi
+    if [ "$phshow" -eq 1 ]; then
+      phmenurows 1 "$phon"
+      phmenurows 2 "$phon"
+      menurow "(23)" "  Also check queries Pi-hole already blocked" "$(booleantoyesno "$phincludeblocked")" 68 "$phon"
+    fi
+    [ "$tdshow" -eq 1 ] && tdmenurows "$tdon"
     echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}  | ${CClear}"
     echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( e)${CClear} : Return to Advanced Settings${CClear}"
     echo -e "${InvGreen} ${CClear}"
@@ -3740,18 +3760,45 @@ vadvanceddns()
            fi
          fi
          ;;
-      2) [ "$enablednswatch" -eq 1 ] && vdnsexceptions ;;
-      3) [ "$enablednswatch" -eq 1 ] && veditlist dnssharedhosts "${advsettingsmenunum}.2.3 Shared-Hosting Domains" "a domain, e.g. github.com - also covers its subdomains" \
+      2) [ "$enablednswatch" -eq 1 ] && { echo ""; echo -e "Current: $(dnssourcedisp)"; echo ""
+          echo -e "  1 : auto         - AdGuard Home's query log when AdGuard Home answers on port 53, otherwise dnsmasq's (default)"
+          echo -e "  2 : dnsmasq      - always dnsmasq's query log (log-queries; items 8-11)"
+          echo -e "  3 : AdGuard Home - always AdGuard Home's query log, through its API (items 12-16)"
+          echo -e "  4 : Pi-hole      - Pi-hole v6's queries, through its API or its pihole.log (items 17-23); never chosen by auto"
+          echo -e "  5 : Technitium   - Technitium DNS Server's query log, through its API (items 24-28); never chosen by auto"
+          echo -e "  6 : NextDNS      - the NextDNS CLI on this router; dnsmasq hands it each lookup, so dnsmasq's query log is read (items 8-11)"
+          echo ""
+          read -p "New DNS query source (1-6, blank to keep current): " val
+          case "$val" in
+            1) dnssource="auto" ;;
+            2) dnssource="dnsmasq" ;;
+            3) dnssource="adguardhome" ;;
+            4) dnssource="pihole" ;;
+            5) dnssource="technitium" ;;
+            6) dnssource="nextdns" ;;
+            "") ;;
+            *) echo -e "${CRed}Please enter 1, 2, 3, 4, 5 or 6.${CClear}"; sleep 2; val="" ;;
+          esac
+          [ -n "$val" ] && { dnslogannounced=""; saveconfig; }
+          if [ "$val" = "6" ] && ! nextdnsactive; then
+            echo ""
+            echo -e "${CYellow}NextDNS was not found on this router: /etc/dnsmasq.conf has no server=127.0.0.1#5342 line, or its CLI isn't running.${CClear}"
+            echo -e "${CYellow}IOCMON reads dnsmasq's query log either way, so lookups are still checked.${CClear}"
+            echo ""
+            read -rsp $'Press any key to continue...\n' -n1 key
+          fi; } ;;
+      3) [ "$enablednswatch" -eq 1 ] && vdnsexceptions ;;
+      4) [ "$enablednswatch" -eq 1 ] && veditlist dnssharedhosts "${advsettingsmenunum}.2.4 Shared-Hosting Domains" "a domain, e.g. github.com - also covers its subdomains" \
            "A DNS feed match on these domains (or their subdomains) is logged as Info: it stays in the IoC log in gray, but never raises the banner" \
            "or sends email in the Critical Only alert level. Malware is sometimes downloaded from these sites, so only list ones you trust." ;;
-      4) [ "$enablednswatch" -eq 1 ] && togglesetting enablednstunnel ;;
-      5) [ "$tunnelon" -eq 1 ] && { echo -e "Current: ${CGreen}${dnstunnelsubthreshold}${CClear}"
+      5) [ "$enablednswatch" -eq 1 ] && togglesetting enablednstunnel ;;
+      6) [ "$tunnelon" -eq 1 ] && { echo -e "Current: ${CGreen}${dnstunnelsubthreshold}${CClear}"
          read -p "New distinct-subdomain threshold (>=1, blank to keep current): " val
          [ -n "$val" ] && { validateint "$val" 1 && dnstunnelsubthreshold="$val" && saveconfig; }; } ;;
-      6) [ "$tunnelon" -eq 1 ] && { echo -e "Current: ${CGreen}${dnstunnelnamelen}${CClear}"
+      7) [ "$tunnelon" -eq 1 ] && { echo -e "Current: ${CGreen}${dnstunnelnamelen}${CClear}"
          read -p "New query-name length threshold, chars (>=1, blank to keep current): " val
          [ -n "$val" ] && { validateint "$val" 1 && dnstunnelnamelen="$val" && saveconfig; }; } ;;
-      7) [ "$enablednswatch" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${dnslogpath:-auto-detect}${CClear}"; echo ""
+      8) [ "$dmon" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${dnslogpath:-auto-detect}${CClear}"; echo ""
          read -p "Full path to the file holding dnsmasq's query lines (blank keeps current, 'auto' clears): " val
          if [ "$val" = "auto" ]; then
            dnslogpath=""; dnslogautotime=0; saveconfig
@@ -3762,7 +3809,7 @@ vadvanceddns()
              *) echo -e "${CRed}Please enter an absolute path (starting with /).${CClear}"; sleep 2 ;;
            esac
          fi; } ;;
-      8) if [ "$enablednswatch" -eq 1 ]; then
+      9) if [ "$dmon" -eq 1 ]; then
            if [ "$dnsforcefilelog" -eq 1 ]; then
              togglesetting dnsforcefilelog
              echo ""
@@ -3776,30 +3823,12 @@ vadvanceddns()
            read -rsp $'Press any key to continue...\n' -n1 key
          fi
          ;;
-      9) [ "$filelogon" -eq 1 ] && { echo -e "Current: ${CGreen}${dnsquerylogmaxkb}${CClear} KB"
+      10) [ "$filelogon" -eq 1 ] && { echo -e "Current: ${CGreen}${dnsquerylogmaxkb}${CClear} KB"
          read -p "New rotation size threshold in KB (>=1, blank to keep current): " val
          [ -n "$val" ] && { validateint "$val" 1 && dnsquerylogmaxkb="$val" && saveconfig; }; } ;;
-      10) [ "$filelogon" -eq 1 ] && { echo -e "Current: ${CGreen}${dnsquerylogkeep}${CClear}"
+      11) [ "$filelogon" -eq 1 ] && { echo -e "Current: ${CGreen}${dnsquerylogkeep}${CClear}"
          read -p "New number of rotated generations to keep (>=1, blank to keep current): " val
          [ -n "$val" ] && { validateint "$val" 1 && dnsquerylogkeep="$val" && saveconfig; }; } ;;
-      11) [ "$enablednswatch" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${dnssource}${CClear}"; echo ""
-          echo -e "  1 : auto         - AdGuard Home's query log when AdGuard Home answers on port 53, otherwise dnsmasq's (default)"
-          echo -e "  2 : dnsmasq      - always dnsmasq's query log (log-queries)"
-          echo -e "  3 : AdGuard Home - always AdGuard Home's query log, through its API"
-          echo -e "  4 : Pi-hole      - Pi-hole v6's queries, through its API or its pihole.log (items 17-23); never chosen by auto"
-          echo -e "  5 : Technitium   - Technitium DNS Server's query log, through its API (items 24-28); never chosen by auto"
-          echo ""
-          read -p "New DNS query source (1-5, blank to keep current): " val
-          case "$val" in
-            1) dnssource="auto" ;;
-            2) dnssource="dnsmasq" ;;
-            3) dnssource="adguardhome" ;;
-            4) dnssource="pihole" ;;
-            5) dnssource="technitium" ;;
-            "") ;;
-            *) echo -e "${CRed}Please enter 1, 2, 3, 4 or 5.${CClear}"; sleep 2; val="" ;;
-          esac
-          [ -n "$val" ] && { dnslogannounced=""; saveconfig; }; } ;;
       12) [ "$aghon" -eq 1 ] && { echo ""
           echo -e "IOCMON reads AdGuard Home's query log with the same login as AdGuard Home's web UI."
           echo -e "It is stored base64-encoded in ${CGreen}${config}${CClear} (readable by root only) and never passed on a command line."
@@ -5188,24 +5217,49 @@ fetchthreatfox()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
+# urlhausprogress shows the URLhaus export's bytes so far ($1) against the Content-Length in its headers ($2) on the status line
+
+urlhausprogress()
+{
+  local got total
+  got="$(filesizebytes "$1")"
+  got="${got:-0}"
+  total="$(tr -d '\r' < "$2" 2>/dev/null | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }')"
+  if [ "$total" -gt 0 ] && [ "$got" -le "$total" ]; then
+    inlinestatus "URLhaus: fetching $(awk -v g="$got" -v t="$total" 'BEGIN { printf "%.1f of %.1f MB, %d%%", g / 1048576, t / 1048576, g * 100 / t }')"
+  else
+    inlinestatus "URLhaus: fetching $(awk -v g="$got" 'BEGIN { printf "%.1f MB", g / 1048576 }')"
+  fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
 # fetchurlhaus downloads URLhaus's authenticated 30-day CSV export plus its recent-payloads JSON (malware file hashes).
 
 fetchurlhaus()
 {
   local rawfile="$feedsroot/urlhaus.raw" metafile="$feedsroot/meta/urlhaus.meta" tmpfile="$feedsroot/urlhaus.raw.tmp"
-  local payfile="$feedsroot/urlhaus_payloads.raw" paytmp="$feedsroot/urlhaus_payloads.raw.tmp" code curlrc
+  local payfile="$feedsroot/urlhaus_payloads.raw" paytmp="$feedsroot/urlhaus_payloads.raw.tmp" code curlrc dlpid
+  local hdrfile="$feedsroot/urlhaus.hdr.tmp" codefile="$feedsroot/urlhaus.code.tmp"
 
   if [ -z "$urlhausapikey" ]; then
     echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: URLhaus is enabled but no abuse.ch Auth-Key is set; skipping." >> "$logfile"
     return 2
   fi
 
-  if [ -f "$metafile" ] && grep -q '^"[0-9]' "$rawfile" 2>/dev/null; then
-    code="$(printf 'url = "https://urlhaus-api.abuse.ch/v2/files/exports/%s/recent.csv"\n' "$urlhausapikey" | curl --silent --retry 3 --connect-timeout 10 --max-time 180 -K - -z "$metafile" -o "$tmpfile" -w '%{http_code}')"
-  else
-    code="$(printf 'url = "https://urlhaus-api.abuse.ch/v2/files/exports/%s/recent.csv"\n' "$urlhausapikey" | curl --silent --retry 3 --connect-timeout 10 --max-time 180 -K - -o "$tmpfile" -w '%{http_code}')"
-  fi
-  curlrc=$?
+  set --
+  [ -f "$metafile" ] && grep -q '^"[0-9]' "$rawfile" 2>/dev/null && set -- -z "$metafile"
+  rm -f "$hdrfile" "$codefile" "$codefile.rc"
+  { printf 'url = "https://urlhaus-api.abuse.ch/v2/files/exports/%s/recent.csv"\n' "$urlhausapikey" | curl --silent --retry 1 --connect-timeout 10 --max-time 600 -K - "$@" -D "$hdrfile" -o "$tmpfile" -w '%{http_code}' > "$codefile"; echo "$?" > "$codefile.rc"; } &
+  dlpid=$!
+  while kill -0 "$dlpid" 2>/dev/null; do
+    sleep 1
+    kill -0 "$dlpid" 2>/dev/null && urlhausprogress "$tmpfile" "$hdrfile"
+  done
+  wait "$dlpid" 2>/dev/null
+  code="$(cat "$codefile" 2>/dev/null)"
+  curlrc="$(cat "$codefile.rc" 2>/dev/null)"
+  curlrc="${curlrc:-1}"
+  rm -f "$hdrfile" "$codefile" "$codefile.rc"
 
   if [ "$curlrc" -ne 0 ]; then
     echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - ERROR: Unable to download the URLhaus export - curl exit $curlrc." >> "$logfile"
@@ -8187,7 +8241,7 @@ dnsusesagh()
 {
   case "$dnssource" in
     adguardhome) return 0 ;;
-    dnsmasq|pihole|technitium) return 1 ;;
+    dnsmasq|nextdns|pihole|technitium) return 1 ;;
   esac
   aghrunning || return 1
   netstat -lnup 2>/dev/null | awk '$4 ~ /:53$/ { print $NF }' | grep -q 'AdGuardHome' && return 0
@@ -8499,7 +8553,7 @@ routeraddrs()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# dnsusesph succeeds when Pi-hole is the chosen DNS query source (10.2 item 11 = 4); auto never picks it
+# dnsusesph succeeds when Pi-hole is the chosen DNS query source (10.2 item 2 = 4); auto never picks it
 
 dnsusesph()
 {
@@ -8907,7 +8961,7 @@ dnsrouteronlycheck()
   eval "w=\"\$$4\""
   if [ $((own * 100)) -ge $((total * 95)) ]; then
     top="$(awk -F'|' -v r="$r" 'index(r, " " $2 " ") { print $2 }' "$1" | sort | uniq -c | sort -rn | head -n 1 | awk '{ print $2 }')"
-    [ "$w" = "1" ] || aghlog "WARNING" "Nearly all of $2's queries come from this router itself ($top), so the precise origination source - the device that made each lookup - could not be identified: this router's dnsmasq forwards devices' lookups to $3, and alerts will name the router. To see device addresses, set the DNS query source to dnsmasq (Configuration Menu ${advsettingsmenunum}.2, item 11), or have DHCP hand devices $2's own address."
+    [ "$w" = "1" ] || aghlog "WARNING" "Nearly all of $2's queries come from this router itself ($top), so the precise origination source - the device that made each lookup - could not be identified: this router's dnsmasq forwards devices' lookups to $3, and alerts will name the router. To see device addresses, set the DNS query source to dnsmasq (Configuration Menu ${advsettingsmenunum}.2, item 2), or have DHCP hand devices $2's own address."
     eval "$4=1"
   else
     eval "$4=0"
@@ -8981,7 +9035,7 @@ phreplyip()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# dnsusestd succeeds when Technitium DNS Server is the chosen DNS query source (10.2 item 11 = 5); auto never picks it
+# dnsusestd succeeds when Technitium DNS Server is the chosen DNS query source (10.2 item 2 = 5); auto never picks it
 
 dnsusestd()
 {
@@ -9376,6 +9430,18 @@ dnssyslogngfiles()
 dnslogfacilitypath()
 {
   grep -E '^log-facility=' /etc/dnsmasq.conf 2>/dev/null | tail -n1 | cut -d= -f2-
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# nextdnsactive succeeds when dnsmasq forwards to a running NextDNS CLI (server=127.0.0.1#5342 and a live pid in its pid file)
+
+nextdnsactive()
+{
+  local pid=""
+  grep -qE '^[[:space:]]*server=127\.0\.0\.1#5342[[:space:]]*$' /etc/dnsmasq.conf 2>/dev/null || return 1
+  pid="$(head -n 1 "$nextdnspidfile" 2>/dev/null | tr -d ' \r')"
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -14645,6 +14711,7 @@ renderdashboard()
     elif [ "$aghfailover" = "1" ] && dnsusesagh; then dnsstatus="${CYellow}on, AdGuard Home backup${CClear} (${dnsqueriedcount:-0} checked, checked ${dnslastcheck:-n/a})"; dnslogcolor="$CYellow"
     elif [ "$aghfailover" = "2" ] && dnsusesagh; then dnsstatus="${CYellow}AdGuard Home not answering${CClear} (last checked ${dnslastcheck:-n/a})"; dnslogcolor="$CYellow"
     elif dnsusesagh; then dnsstatus="${CGreen}on${CClear} (AdGuard Home, ${dnsqueriedcount:-0} checked, checked ${dnslastcheck:-n/a})"
+    elif dnsquerylogenabled && nextdnsactive; then dnsstatus="${CGreen}on${CClear} (dnsmasq to NextDNS, ${dnsqueriedcount:-0} checked, checked ${dnslastcheck:-n/a})"
     elif dnsquerylogenabled; then dnsstatus="${CGreen}on${CClear} (${dnsqueriedcount:-0} queries checked, checked ${dnslastcheck:-n/a})"; else dnsstatus="${CYellow}on, awaiting query-log setup${CClear}"; fi
   fi
   conntrackstatus="${CDkGray}off${CClear}"
@@ -14861,10 +14928,12 @@ while true; do
       echo -e "  ${CYellow}* WARNING: DNS watch skipped - the AdGuard Home login is missing. Add it under Configuration Menu ${advsettingsmenunum}.2, item 12.${CClear}"
     elif dnsusesagh; then
       echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from AdGuard Home's query log against known-malicious-domain feeds${dnsselfnote}"
+    elif dnsquerylogenabled && nextdnsactive; then
+      echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from dnsmasq (forwarding to NextDNS) against known-malicious-domain feeds${dnsselfnote}"
     elif dnsquerylogenabled; then
       echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) against known-malicious-domain feeds${dnsselfnote}"
     else
-      echo -e "  ${CYellow}*${CClear} DNS watch is on but dnsmasq query logging isn't - see Advanced Settings item 4"
+      echo -e "  ${CYellow}*${CClear} DNS watch is on but dnsmasq query logging isn't - turn it on under Configuration Menu ${advsettingsmenunum}.2, item 1"
     fi
     scanbulletprinted=1
     sleep 1
@@ -14928,107 +14997,107 @@ done
 
 exit 0
 
-#Signed: 2026-12-09 03:11:58 UTC (v2.3.0)
+#Signed: 2026-12-15 23:38:59 UTC (v2.3.3)
 #-----BEGIN ML-DSA-87 SIGNATURE-----
-#5x+HlbqFn2bEv0z9GqNAvDcr4zRdawbupsk65tunQEM0ONOVoIUWgLBSlAxDdVBk
-#XHc6jK7eN0Fs0AtCSvuhFi5nXZHet3B4CzCGVYG3GaaHiwOolpzkOLMIvU86vNzO
-#kegnWth0mUStpJ/eCG73r2FGCWeiOfKvz05qNrEee9USsEmiElxilfek8AO6ljpN
-#vAQZ/Ea1pb0zcVLTypMzsibVukXEIy4RNBMj8zMgLw6q737Sf4FHlfp8BazyQmaE
-#BqL8jz2LvgykflF9Yx1c8AZQL/ZRzYetH8b3wGaqkpiVuULxuNlCWzj5DY8Fl1zm
-#z05v8kxC5zXepitSU6jU1eEC2wnZZ45EXBvmY+8W9j4La18llCgMnPevugd12mrW
-#+4qWOZrWxmnSxKIIA8bAdMa++xjt17ADWFaiBW3D9QkA/v/nqThJtTHU4uNw83bZ
-#d+euk4D000NTg2Eyxuc/8UQMyb7A5XWoKz0d45xBY9pcJqcd4G7hPaxXAXcXOv9I
-#6nbcnXwl27XtgYJJnN8WGXz9kxgBd6X7/agkB3jzUOkLg/NTm2hiRTZEB2NSeNTT
-#4igleFYLJYBonWoMa1JvIO9XMBo6Pb0VC0sGGUUTylvnP0LAr7HbJ5uhQChimQD/
-#PMs7h90Q0BMOntBhyKP7RYNsGPVnY7g/+NgOWguEA+z0TGaemr489Om/GrrqlB6c
-#atp7M64gB/Sy+q5z8xF/kjADmuUq7ryw7sYfFZkphF/2UKrZdY3+cAv7+7w5mnG6
-#HIA73OxztlEhXa+d5DFVgXFcAD/5d6LYO88hgb7TaYg8EkKN1Av7v9TzGz/PNMpX
-#d3BNi0uuxqbl1i5E8d+NPG+vR/MYxAQthkVGS/NeMB+mZxCqRtykyMYXeo/XcC7J
-#XTjO34DlilvqnzIpsleZ/FpkxzB+q0XsWDcF6fWQ6sgLyyPeQ9tp0OzXQFcP/WpA
-#yTtvYmiZFXoIhZBw5/GFNbTg8aEbJ86xwG8tI5E+fHhFJAum5Ji35H+5kfz/4M8U
-#Diayet0s3YvqCQeHs505X8OJ6d1kphRfUQY/HarWjqv1mEpyjVvk6G9PiVrH+TIJ
-#6MVS2GYud4s6NIAt3E0k6wUyyVCTVmS51EpUXfQPZ0eeD9pZ3C0KWs9MNKH+VlE0
-#B4ws8SiQbpXbjzZT5Kk5rLLzjN5bMwVa44biEjBJVcwYdH0tKqrHekiYroa0eITx
-#gfwh+ZpNfHIGvtGjlexdATRTlCRBxXraW98Rv5Y7Blb9IKaQfSh/pqCg17vklvhi
-#Fh5k2TdnQ4VuwASbcDlgmV7cZQ9jHWPRYXSATJ44ZQs0O0qWHMMhDYOiW1qWx5S7
-#3BWouYfQ/B/deCpA4rk/QbWeU0CepIDYVyrc9ZyXJlkDBj2n2+q3FL8dhww9vCLm
-#KZRILENKONv/egbvJPVuJD+MxTF/pMQ2im7Z2onpqz+In1mB8TMghM9e12GEYQfg
-#KiW+wJo0Ga3pTIWCwvMZ3nzdqZgpPI/U7hD8rflKcmqMsRvQDUtrPbiHLQbCp5tn
-#mCaCO80Rb7+CBapRzfxZ24HOQVTNRNwNY/xuAZY6YzRAeaaxWeJPPc/+5HeAwFo3
-#1M04S1LFjo1GAZqC16xNF6pMKZCalHoLfIH6T3TmN1Ki47ght9hMXewyChRtLNKj
-#wwC0yYbCsXQprQVQfoer2jgfHf9fQ2U8MjkKZjxMGd5ytS0ZBb6ZDtGWSn0GNQKC
-#2GWz5XsjVyru2+LHZo7RO7lzFK0dW2ZZQgKINCpsSp404hSz5eclJnWhYNOAgEng
-#njYS+7Tdmqb/8Ckjw+LfKt1LeeVyeGEQ/6oMOonKGLUWzn4LG9JCJOyaPV06NR5u
-#ED1jn5H/boi3S7YlXKak17VArru056ewBTwAWQQwn0oy0bw4655qQ0vWo5X1FMuH
-#w9DK39R/szI1BWStrESSEYkYxuLQEArGzgIWdRlfvNqgGUlaw/zJQCaMUZheNuMM
-#R/jA5fBRWWHAPIwJ5bvUGUrjGblfrDYxI3I422txranbKRZ8ayjhnMPnU3gF0TfW
-#E4r6jdKu3qqeKLEiMpUIRY4j+BdDjek+JBKBjN66CRKTHgQYWjP+f+HUU1iS/fIf
-#sKWYDPN5b7ybjcBEEa91QaUE9Po4+6KXWxUak/K2SjQTi/EfG5Q/LEd1BAKlBjYn
-#f+hbZUkFC1BTu3PPIPbWD7xZLavTpon3EvTESKE2BdNkz7GY5XtA7U4FU7pt8lWg
-#AIFwzpEkbqDXTpZPmuyxeO4EhPKO3SMIGIKCh7NnHzhqRar6U9yZU+EfOsNvCivN
-#WC8ZVQjJAiS5pvZCKwzdEPAGl96c7LzueW0GD71Zp9uPBgh57oBPWIbzNg9w+4+g
-#/BbMj14efGK/lGWpC26BpY9HWIYFm9S/TEHfYQpUMTg+FcyZwIErfXmNoW1E6iuc
-#bq2LPtrv/10TutMUr0DJvixGibBj5oB4scOrlZQ3n5TLRGs/x/ohOEMqBsmym75E
-#kl3+Q4bP2/IC8hxTakMF+u7MmzLSKB1PhftDmZPA8yY6nRhYHuvPnARzjl2MUNPT
-#ZFlcxlQg+0rDUEfUkHXZTbNq/VwcZlJGCh+IiU6h3agAm1zvBlxLZq6XZW1C+XEk
-#yvPWqc59s2eRVcLDIIKddo6iEl56IP8rXJyfdeuWwR3B1dB+YOTpLnm1GOot6TC+
-#iN+F/7H5tZs3msrraI93+rmJraA/bahNH74guq1mHunfGfS5CNAo/qKz0snktTYa
-#R/V1YKVmg419nr0tBXPAN1S3WTMEFMlVaVaTch+50bp7I3h4RTi2i9HIrq7IVYY5
-#1vVnuYO9CipTRiYAqeEyJYlOJRcLbaS/TyylPQuKS0p8hxDB/bhxcr7wGFM7ZzNp
-#Rrqg+A8U5xqqP0IzNMsgH2OTb3Axep1aM+OUbDoL4OWoFV3BXeb1K48kmVbPbHDv
-#8/SOEyG4iFh+g4RwhOqYSVFjFLqaD534i0QT+t9h6x87ZVQ3ue7Rf48IUy7eFzcl
-#vor/SpIL/W+BpIM3ex9HuVUqdr84SbtrZZDasVWRUAXPTXFTxPMHqU1eKk5hStSs
-#AfP3fkDgg9f0Hc8xg9Qf9AuhDFGj1WpD8hL86chANhYj/QtuWbe76I8Ow0CHnsnA
-#bi1vEq8lQ8/lhfZU3bvJQVlFdQk7zKnWE0w7au0A29LyYype3igo1zYV5Poe4Msi
-#YmEghylt6llLXMpFWi3FlefjVgLmKgvc/le2YVai2S+XedbO591+UWDbYpoM5YnM
-#tZjoWLsaTvnFTip1oacQvvI2z7JviW6PhD4DzVbRaLf0QPKAxi1JV5sQuhnShg+K
-#Pt7eUGV9XFnGlFx7+9h0c7T9MutEAYHcd4sAbkbQ4i/5j8QtdooHtjHHLkMlb/vx
-#/lf8ckmyNlH2R0aOUHytImLEgIdHngDh70ZnjQW+wSeUOPFsSv+hAJulh2A8XK7c
-#vnFiuHHBR0zx2aWdtQZBmEqR+Lp7OqL0Hgqw/UyyRa7v6G+D+AQgQzXfeMOSqWXx
-#Z4qZ8CWMUz64MD0qIHIekj6CdnGLOCZg8ggykOOgciOtKcWVD3wZ/mIcoITmw1sI
-#EGzgGbtQcANuqCjmf0L2/3AHA9wZANAdFI67GDakeXXs4V2qJNAWVZlXtwZ7i+73
-#3OMhsdN2Db4EfpRi6b8Och5x5iLRKSSvCcOCDe0c4bATjpAvQDpNm4Ty/WTpzxHU
-#3+MPAo+kgzTBy/4HrYH/lH1kOuxJ3WqG0nzRL9vvxs7Opbr+ghr/nILBUnQxromy
-#TIcFgnbJKxOdLnDC+NpJ8t7ZCSMFIOwH5HA3RLiAh1Vj6A5DtHLVUav1s+jjZcUe
-#KnpWaOdtr17qkRLVrCWdlTlWR3v+kAKTFF3b9moKb0q2WNnIzmkickW95DTn+caL
-#e6IvnQrc66kQcxK+uDg0vypAuHp1DtgSc5XiOzlNKiHf7CMA9DT+kOJb44m/f4ff
-#/bKlaEvirWTdSK2LLmg1pxCxz8intdd+QmExgX8w9zp0A+DxlDl96UZWac/gqXCm
-#E9TxUNrcs1UuSrp7v+KRZIgPaQMPPk4NWujwJ/qdP5hOBoAh09iUj5k0fU3jeHSq
-#8yWNloyyCh2kCvDj5wdAHMzrqdRjCbcx9Ik5U7C2AVsW4czEUK3/ypUjq76P2gXg
-#6oIr76GEaO8nyMUEIIMjOwY4rAXtikYUAF4f7lAMRDaeEhHl51pJxv6/Y6IqTDZp
-#vu/DGn8GRWWorz5tD0I2cfIURZ9Ow1+XfDrAlyI2dbYy8SpCS6f9QyCp4cNMCYUZ
-#mCRydBzqqNAZNqc7dw+h9ok2vpe2mf1ayHXvTZZxRHxltLbRNIzpnFhe9N5hvnO/
-#5uczQtb26BHpuOwEFM1GsTemACAnrEuAHdQlekMfmCBOkoECrk4BDD6DjDzsTBlq
-#JMXKvvQcycVmI5DSvIHp4cgVxK3oRGVD13LHuFzupxE77Z3AA8w7D2Klm1D0fDBe
-#mu6bEfrcrihLSVChQIdW1jC8Oxq0XJElw0RxKVuZPOcDcB9ineE9Z6uc99654Q3u
-#nScoIdCDlU/hNX0Ho+uJqFqpOHoaPEuPQpGEs6i7GjL0Dl0wyqZPGe172nSJqPs5
-#diVcSAY1rx+MAg+c5l4sHVCOvL4FTVfixrk0mFMcqJqnkUqmNeqbpk4pEAEZncw/
-#zXHr1XhEv174+JvUEPb/xVmrjjdXJabVsAcP10lTlBSvCcjfTjWxB+UMvORECVve
-#lfIgsvoZQgNi4j1YX68ieqDI6aLNbxtEx18FA6hiJNoQ/b3nkAbZOpu96W1QkEXJ
-#B+77By2pyGTYTOw+C3vs3F6B1XRnGDXLG1KGxXsBdYv1F8OKJ9o74QJGEJr5Uk5C
-#/fj1Rqh034s37G1heItJ4FG2yfFpQUb2806oFPTNDmVOJ+vo05MxSQUjzZLDLM+2
-#P/rZd8GvTFPtCr1Y8KBCGRBs6EgaNJJXN7TebZ0cikIL3F+FL9c6bcXzvcNPbpyB
-#MxuSo4TWAIiJpgR1n1t6Cn2Ai+j4eW9Znp/oUBjs/URyzjaay0/EiM/JAKKaCHFN
-#Cff2OTLl+ZxCvzyPn8TXxU5idYASrFKsi/A+ytH7+BHL8nuKY1YXZo6gM9PWzEhJ
-#vhqi2uTbfzjdPzyJEJrOplh0qF18b+hpdTae3tODKKjUpJ2zxpaly1b/+5ONpoya
-#oBT/sPfl4ne2v7dLGGGR9+6gTxgwNgnxOAiRUslBUqTdpav3sZqP8gHhT91Jq1mG
-#djsXg6PfXkGElYyM9q0vwfqKm3r/1yG3nVCv7218y6KZ9GFmiDANZwVOnHG43U8j
-#t7ytUTZIBWNMebYHjrP/ZwTa8rdw21cpH3UUKBJXFoYySZIDI56R1Fp/3TE1JmE5
-#hiQgPpOyBhCJdp19nsn1r2V2pn5l65dYkPIEzSm9hBD7o+Nj2nChH0FuAfl1iugg
-#Gk6lRCLoUC0cQXhS2PwGt6RpQX5WP7HEmBZqd3stFZJ6Tv7PAGBFjKb8IwJLB4SO
-#onqxEdzoysanzCRNSHVpdkEJYidsIICIgwwFEO6Wj2/q6Eg9xLWquh26YiZ89/sS
-#ofSt5Sm/ukX1FJL31lCTW62HecA5t2XhoRldT/rv7s/ohz32QjjeEujQlhFI/AsN
-#4AXD2k5QvW5bYDWHBlwq/uHszFrKVsQ+rP56ieOJdCyCcxrYRIyPmo7thErOcmgX
-#HMjqvIE3Bj1QcwBbGGf2CUpvyMa6zaSQJPGS1YWub7i3KYy0ZrZiBfBb7T3AFm0Z
-#YPNnHGMMUePSGot6sqMBBKyinw10IMT2s0spPEM1whUIPVV6rYR5Gi3G9h+8zDGK
-#mQt7Z2It62NXTCdMLKVQJom15nXFNGyKpzo6iq2GZYshPYR4mFVCoLet1+QGivha
-#3rlodI2gSf7v4L8pfAiocfvyIZrJn47uBzWdj1JEBC+6ILYT5ZYeEP8SbJIiZC5+
-#fO2VygPqlppd+WNED1sbFnWIEBbyuHnHzh3DqN9T4Ax93/rzrEQk7GfjgSJuD7tv
-#UvaFaqqrAZVrlRlkEts1vTj1UuHbJG6jSjPfPabH+PcKUqbYUJvO4OHiCBcnP8IJ
-#HDhLe4ybwBYsPEOlv8Dd/j5dgI2nz9z5HDpuqPwWGRonQYOK0Nn5AAAAAAAAAAAA
-#AAAAAAAAAAAAAAAECg8XICgtNw==
+#oCiH+vVR73keb8VymyU1ZaMP/Rn4CYnLo55Nt+OVws51NIzF/xvhxu6eArqwI80J
+#NwI2sIqmLK5Jkpes3cdUca6MvTv2Ru00WCxLzH04UGbGWMVBBlKLizgqwD7LiuBB
+#z9wmq2Bn3cfPs/TMmtO9Yh/J7Std+Ht5n/PLuOo4pw/rQLOkVxXtHrpgpQrAikLg
+#J8/15unrgLbDKV9rW7S5ahL1MAj32HXVBCaQbuH9dsbepW0V+CDpSPWbj866RvfE
+#bVpIXc27p0YYdhC13vqEEzRSlCdt/aXLclWkeKWmQwvPAIuRgiLZVmLtLAfM9z9M
+#SfqWzoUNWNJ8+0QKkOde/0f1DBbhtRtLiPYwVZKPvEn1/miMu3yyLvVbqr2OyYa4
+#hF29nblsMTK8Edj+sn/SckMJ2yygUYwOwvTwWhCgTPS81oQ3+lbNIZp1EvRP234r
+#LsL5EM9jThA7oeXbltkx54UEtmAvAiEF8TYYM6MYhHoFCq3JUiVJYEImxOjHBhkv
+#9wTHxUM65y7Xh1BUOu3hoX3AkPYuGUcAAZ5ISASEybhIK5g5mwjb8WvGzls3vvkS
+#ekf1zoGSdqvDUArrioB72sUF14Vtt3zbRGu/vYqLb7a0JMt2ZZicrzzzwkJubvhB
+#3acpOb2h4JcOlyRic2XP3+w6n74rOM68TJVrrN/WznjaHDCnRk+xS43J8ATlul8i
+#3yxruyBOE9IC0fzCcn8KmRUmP9V4VDJLz8YDAoZauI/yFFEHg2PblgWXcm+eK/Wk
+#GH46yre8vtHo5mYontOK7PULKWEIkNSaCJW2V7WO1sUyn6q0VRlJSm3nx/45Gu1A
+#gIhHi8wZOuJNLAZhGS1QCzBfSzLbqGuA4nysmsJ3I46KeZV8Cd5L+xiheuRj2pFK
+#eQG+0mSB+pjxfOZ76IUwSKGK7FynYUMc0X7EvjTE4i/SigTSzJYYkMLh+tj6LJD/
+#NsZM4QsNIjhChQphX/ch1PUJpOkLUlmtwUHR8dzYBvsK4GqBdyyZpMbngsgtuBWU
+#JHwGPilPRVKoT+0+0q+rokmdk+/79ipqRpFeBuDA3pnub7T5rcbbRUlpGWXm/z7o
+#GeEGR6PG4L4Wkphe2qXFtXy8jMA66LaRv5VvdcNOFickqNJvEx2yBQK7i7eAPi/Z
+#YRr8j18jrga7KP8XNY0Sy/uc87lbaBffVO3FrnG3kdwfuVIdV/8WRK0aqbxDYnRS
+#xV+dXfIJK//OVGxDcEHFDTm8JgmsH0Wi88W1bMRyHwGMCF9Z70BdLr/vr3af8hPd
+#rfPVloWmjIz8Vk+5qDyIcgVsAHWb1JcFTPnMXpTfjHJhqsNh0mcDvK50sdUPoebW
+#7K5SvscXaEPcoQDjHpxNKYoXFPtR0tlMrioeDYwnA5JB8sritmNEKE9z6V2aqVlt
+#FJaVcMCS9oF7KwaRGe/412y5DRnSUxBhFBd5JwGy/u3jQFl7k3msi0Ajrp8KyAwq
+#SuM9RcnLnGTlOkWBah/R1yT2+57uBsPEN8Q4oLSAMnOwv+dMbKjgDUOgw1naPV8i
+#Nec+r4DMlKZqlftlEw+tHZsDUsX0w56BUwZjAg9e55vNzC8P60jjzEStNIqTt+NA
+#kvtzOKIjiLXOl309yhegfAFW9g/YX8u7hb9YBk6wmIRtChvLH69b1pf/B5M0UwLd
+#HT4/jsUPyQ3VIAdpmbbpoXqBS0RFtba72eHyW6ZisBQqr9t+l98M03DJX2Zc9UHC
+#Jnc7mmDxDOh0Tv2/qiINRU5pteE3hDnkQOmH4SQrMhb5ahkZMS0ukw2KhPRBnKnS
+#5+T+g+LmTe+WPAlUWDazWVUyj+APo+tRCRoCe7ShDLV90Fcf4av9KO/WZNXF68ha
+#saMVx3FGdIdhJtqHiMiJXw1heVlhincQB6n4pZekJTAnhDwVGiTP2pSHV8yom/a0
+#xBQ+l8vW14kJvJG0RQ8UC3ET5OqWpKtShpfr9Cz+H7WjwOgMrm4DfZv4GptElu2g
+#ds3E3Jlkx348k1V7kUIrASrCFa5s4OIvLpkUnkpwhAvS4fgXiQFWBN/mvGITC916
+#6WGEwmzGil7lNckeAAA56CMFRpyvWmC0u4RTjch7mHSdmOxbetdgFuFCdSX8XQvy
+#5h8ybUiewu+VCh1yecczHK6Aw7mPAk/TBRl2nkatqM/hys9l+lImRNy8lfuticqh
+#Tpmvoa2O2sadz8yg4AiPuyYQ5dpmjvJDjByWcdFWLXyUKcM5HauXHgBK8aB4klrY
+#ly6yMmterzmU/M3+bj3jew6nWQ21Gpk2maYZ6kVxtpB/LcUUb0iEmRN9cu1+Y31F
+#N+Fr7ha45EgLZEwb4Zbe0A838jvFI5RJ+IRx0qiw6ZLx3698OhZHsuRtg1p012rE
+#jHnbf8NyOG1LfdFIMH+k6S+UIW+lRqrIIUVRC2tgzztusQSnrmM7sQ8JsV/bizfc
+#w0ozLv/iimGUIb2R3/KbrI/Fb7JxDSjQVIS3KNkHTQc/rD5b0uYViw42gcjzAtmB
+#dVJMK5LuiBXiARtEkHHPIGAM9XKjsx4asO8+WqfR6vCYEXRVbAbx+KX/GDXHKoGd
+#FnH5cPVFQogPZNCSF7tHrQRcg1MqftWH9XJcyHl+Xxz6rhFp0Kt+m1GmFgbwf3vQ
+#jS2V3n6tVPcBUBMsal43hywMea8Jt8iMbzs/x+2efq7Yu3DFa0Y740W8aS9rZRnk
+#YqNXuDFrvf9Eqy/6OtocAM2dLR5fxnM0yIvYNcNxQ+1R20xIj4+q53MwozqPobpB
+#YjREG8WIiyv6E+fxDW3hgx3WqDFzDROTTZiV6YACV8oaeb5F2cn7m0/JqNJ7pbuF
+#jOQlXM2aSPM0RgaTM5EopzGeKCqqE8mRa6o+c003iSmTzMerr0kgb0ZfnyeFFSSo
+#sDRWrGLpJFChaZl9TaJK6Z/byP0xEcw40XEMRGBoRDcC2zEW7mZZFvtPPfXYJ0+q
+#GHeLCm7b+fcoz4GDxyNhXmtEug0gtrG6wsCAdQu/M1YsfAvhLQJwqsmY4cpu117y
+#nkAKWd18rvjukIV24Eb3rR2n6KqCljiZYRTkxDrcb8zsYFPY49dKnsNPpGCV52k/
+#JT8VgdkEWq/cELVBI+a9Njd1KifJm1g0yNf3B1aCVBwMkboFQfjcQNmCMh7xYiuE
+#a6/Iy9SLWpS+GEb2mB1M6Wq0N8H1nxtVH3BIn+sqIfqgSFzuaepSveT4UPNqjdIG
+#K76k6Nz0dcK9YEEpb36ErmfUBj7tVrxuzUepF1YwylP6ve3TirFgxXvF6JC+2HCp
+#XjlqvILqK8rf8pgyw8U6lt3HP+rR/3nV4UxqqGabYbK2s4fjuNecEKinZ2rR9n5h
+#imQz1N1Ua2mRV0Ni1fWr+s07qiI/LdCqNrAjc6fSDTQa9SaE6PNhfosvcAfVQlPu
+#0/FI+TvJfYsEyG6HXTAw6v0+X3T8el03TRDTei6kWS2PRCFyaDFBBfjbQYV5NEnI
+#Y+5+LvowsRNLArPaIgVY23Pk7IzRCu/nbyIlav0EkJRJgJbqirBctgcz+2fuQ/sT
+#bxPw8hMz3Zteki3p18r1mjnh0bumwdwhNy0Bynmh2w3sEk4CN4Om5a8XMl0MaXHY
+#EskofuMF1l4isuH5eh6i4vNdLVobGKH62UUVvi5uLToqqR/QGO+MBsV+u6TZS4dU
+#qYMcXNH0P7sm4UBprZIhjhx3pmABm1wf0zZ6VPz9H6w+IOUk/kxxyQwRuQTFuUy0
+#/ZRFKPAl8yQK7HwLuXnFR5qgYlKM5S8SqLSKSkKilCr9m/dL/E1NnTReN70Ag10G
+#x0kLE5moAL8mLxOfa2XNA31LqZz3S5pVA3CZfXZexp7Pj1Xj8AZiJfNE+nJwUQx6
+#B5KVqIyGpZpnym1GH+OiLDRTsQcVOUe7YLNbVhzJX+fxzqX3khQ91xc4yGFHoYPq
+#OkJPrPtx7HmWO+w7jIuSOGuhzbn18kcI52rRxbnxQP3VNtlrIuZ7vKQ+i6Ag5/SD
+#3rwfGowjKlZZC8rhtYD7reKvY9i5+MAtdyfu17XPvA/GIbLqEWPrCXpxYbI5avGX
+#nP4IIfRGY9UBJJ+UdS57eGYZK147l/dN7mJpXBXDExHU2K54LvPSUFLlMEyuVPp/
+#uVf+oMzQobk7HcKyXw4XTZ6WHqNsUBh61UbYNibGY2KbrDA+PJbVcMfJcWA80dun
+#rMxlbly90W7bQwmKrVTlGgj6sM2HJ6SNRSjE3D1pgh33tAXGaH3l5h0kHbgSSZJ/
+#wLoux+y44JvbrJSgaKLlp1g49Vs6PX7+OFHbizK2xQ4l/UYD3c6HbJP4YhYujMeZ
+#n2KFIgCLtK+o//zEIdFXeoBm8W8tKMqDToTBo7/KEHAY/SsFREdROwr7TAtgB92E
+#yV6kG5PfZne65LyMm4dLXGvM2OWshSk+EkqWI21X/5VcBJayUBggdc75ZsmlgyYW
+#2/kyAa1Tswb/03fTFN67eBxXLC6yqihFswx11/xN9CEWlGTrLJhKlrpUkUwKOhfL
+#Stqu8SYA9i3AGyTuYa8Es6BUMpBq9RPToUVHgcu5E9EzbltM+F+sLJHA+yxoVJUo
+#M7ShNIbC7iGqQFr7WHU2rj+qdrmEER60iOr9CptuE4TryHhFTNe4EY1AkEO2OXfp
+#EVnOy2lEMlXemwCe/Eeq9uVaDDOfEYdKpFW51pIuSz+DTaRp+X4gY2QV+Zhcc8dV
+#5QyOC9EqZK9O0vIfXKJMXpka9i4fYdFVeOaYhzNxHikkS4lnbUS2sqd8+XKWz2rb
+#KaDCnadxcWHdzZG9YhHdXI6hnEDC081yYg1ZEKs72adO9JaqOfySdYdikeXa6H/a
+#1K5mJPE/XJcfWLbqlb7VqkrWu66w4W4JzzhelV97UAuKguntRrAvoTiqD8J74XFq
+#ruelHTYhMB7uCV6pUvT/5viQu3oxGAm7MhW5V8hDn+fZONidRdsp1o307mTr0EEG
+#swHs/VOakAbGQXT91Y05yzLZg8qYWMimv7rg0jSCvD9mmcwO+u2F24dAFk7jhmoC
+#6vMuxYW9e7zN6Rge7z+R+RkbgOxOkuOXio1APN9OuUDQHbf0DJxLUkIrbfIsFG27
+#t7QXdEM2vnTDYqarNPrPQNNhyZhSAKxdtp/V9TvVWazc22qrENGaezS20eEbCGlK
+#3HvvIauMey+cr8fD/Yib9OPdAmZVjn2QOgmXNprRkygvmxMGiCif3tpf/hTmqgBX
+#AhfbWKnPK8Y5gKxpi23hybakVPtm7z+xVuIgbD/35JdZc90rjzvfMRtt1kap1su9
+#h2QrSKEGzOou1rOcmAAiOIapFN4m+fityt4faUn7HF9l6bZxnIyJxSzjAi5toL/5
+#v/cv+2ZEgLY8wb4n0M+1SGNAo7ga0bYf1wn5t8iAKZ6XcsnMyscxRw/zGZ7Qbchf
+#4+UjAMX0WaIcgYq+pCQbIT3ljeKwI2o4Z1v2CHUpvCeuDp+AMoYLk4Bh6u5BtVcR
+#sqrLK7u5OjGm9aCbWYBdCLuGOUP1zFcGr2Ye2t9GkTpbOj3CA+8bn9I8UOtuOCn0
+#2r/wTyefs6sW1S9kJwe90+6nrCYTvOCJAww834HnbB8NOd3bSZftv7vltqbOvF11
+#wHmvXvtStDGMRW4/bZDNhj6JKEFjD6UWKPHtZ7iU5Ljbxu204tbhWN+yNGXYW0xl
+#BwjeCiwoMvm8nHMgrmnWXHo+QCC9x4EMyjewGBNi56TSACf3Hi1t1DI0gnYAc725
+#R6oqZMACWrlBQRm6u2+DegshXTku3ijpxSsIf3482/TqxC/9oex2sJmP8+q05Kck
+#Y6Bgf46HplIuOzmpHZha6b3EuW49dUNl+2pKC3G9rqx4aPbmiLiOrFPhnCAlAbGU
+#hXeezUwFSpGkvc257qf8TNja/KwXPoSIJfYmmey+fCykSCqns84qOqCZQGNAYGIk
+#X6fRXkDi4NnY5tdVh+N/nuYFPf9AezWuPsCjDiVfFbYJaLSikwywlLr6hdN2kj6H
+#ocrBWrp+jdblqN8NXCJ0UmwL8fwUl0gIMo3hSpt/q/VpeMnH7Thfrn4JMQ8qDLB0
+#BcRGvxMx3DsYskqG7wCSzLQx7+oGhXM/VTn5O2/BQGxgc4eNnf03s8fWBmHDx/f4
+#DA8nY5+w6PYSEyYnPGJtcnunsvQuvf4IF1Bcc3XsD2R6oKHD0wAAAAAAAAAAAAAA
+#AAAAAAAAAAAAAAAGChAYJCcuNQ==
 #-----END ML-DSA-87 SIGNATURE-----
 #-----BEGIN SIGNATURE-----
-#MEUCIQD1LgYdhZxfN1z7tJ5ht9puXhe42Zvafz8Q8WH8550xpgIgGWe0pq0bG0Oz
-#x3rxQ0IdZE7NO45w4hCi/AnqPj7wy3w=
+#MEYCIQD5PbhbYfoAouIOttz/UeNzIadlWTQc2/InwLLUMsO/KQIhAIC+Gz8MX3yN
+#wbe1SAqdeOIt7KhmwXVdZVHeYiymRm7f
 #-----END SIGNATURE-----
