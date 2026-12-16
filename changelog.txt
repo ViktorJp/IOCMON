@@ -9,6 +9,10 @@ v2.3.3    - (TBA)
             local dnsmasq should be capturing and serving these records before they get sent to NextDNS,
             giving you full visibility in IOCMON. This behavior is yet to be determined, with huge thanks to
             both @XIII and @K3r1m0 for their help testing!
+          - PATCH: Some of the 10.2 DNS Watch menu has been reorganized and optimized. The DNS Watch provider
+            selection has been moved to item 2, and the subsequent menu items that relate to your choice are
+            presented further down the menu. This keeps the menu short, and only shows relevant items based
+            on your choice.
 
 v2.3.0    - (December 8, 2026)
           - MINOR: IOCMON is now Post-Quantum Compliant, and uses the ML-DSA-87 algorithm. This signature
