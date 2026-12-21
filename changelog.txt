@@ -1,4 +1,4 @@
-v2.3.5    - (TBA)
+v2.4.0    - (December 21, 2026)
           - PATCH: Found that URLhaus kept timing out with a curl error 28. Turns out that it's because not
             only has its file size grown to 30+MB, but they are also rate limiting the downloads. I am
             seeing about 160Kbps, along with the fact that IOCMON was cutting off the download after 120s.
