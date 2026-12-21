@@ -1,9 +1,10 @@
 PLANNED IOCMON ENHANCEMENTS
 
 To-Do:
-- P-384 ECDSA and ML-DSA keys
+
 
 Done:
+- P-384 ECDSA and ML-DSA keys
 - Add NextDNS as a DNS Watch provider (@XIII)
 - Add row counts to the log buttons in the web UI - @JB_1366
 - Ability to clear logs from Web UI (@JB_1366)
