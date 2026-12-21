@@ -24,6 +24,11 @@ v2.4.0    - (December 21, 2026)
             It seems that after a reboot, IOCMON would launch a new API session, and was assuming that 
             Pi-hole would take care of abandoned API connections. I've made a change so that IOCMON now
             remembers the previous sessionID before the reboot, and resumes this session after a reboot.
+          - PATCH: This version formally switches from the "bridge" version of IOCMON, to the new version
+            that now uses ML-DSA-87 (OpenSSL 3.5+) and ECDSA-384 (OpenSSL 1.x+ for backward compatibility)
+            instead of the older ECDSA-256 signing key (no longer recommended due to it being broken in the
+            very near future). In another release, the old ECDSA-256 public key will be removed from the
+            script.
 
 v2.3.0    - (December 8, 2026)
           - MINOR: IOCMON is now Post-Quantum Compliant, and uses the ML-DSA-87 algorithm. This signature
