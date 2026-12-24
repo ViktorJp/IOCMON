@@ -1,4 +1,4 @@
-v2.4.x    - (TBA)
+v2.4.2    - (December 23, 2026)
           - PATCH: Updates are now installed only when their signature is verified. Unsigned downloads, or
             ones your router can't check, are refused instead of installed with a warning. Copies you place
             on the router by hand still work as before.
