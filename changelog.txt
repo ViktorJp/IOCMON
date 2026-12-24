@@ -1,3 +1,19 @@
+v2.4.x    - (TBA)
+          - PATCH: Updates are now installed only when their signature is verified. Unsigned downloads, or
+            ones your router can't check, are refused instead of installed with a warning. Copies you place
+            on the router by hand still work as before.
+          - PATCH: An update must be signed as the file it replaces, and an older version is refused unless
+            you choose to go back to it in the Update menu.
+          - PATCH: During an AMTM update, a running IOCMON now waits until the new copy has been checked.
+          - PATCH: When an update is refused, IOCMON now tells you why.
+          - PATCH: Fixed: failed logins could be counted more than once when their lines disappeared from the
+            syslog and came back, for example after the router restarted its logger. This raised false brute-
+            force alerts, such as "30 attempts" for 10 real failed logins. The sustained brute-force alert
+            now repeats only when that address fails to log in again. Thanks for reporting, @jonathan0102!
+          - PATCH: Fixed: when IOCMON is set to BETA, an AMTM auto update now says why nothing was installed,
+            in the same format as the success message but with inverse red blocks. Before, AMTM would state
+            that an update was being installed and was not showing any feedback message while in BETA mode.
+          
 v2.4.0    - (December 21, 2026)
           - PATCH: Found that URLhaus kept timing out with a curl error 28. Turns out that it's because not
             only has its file size grown to 30+MB, but they are also rate limiting the downloads. I am
