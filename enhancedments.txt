@@ -1,7 +1,7 @@
 PLANNED IOCMON ENHANCEMENTS
 
 To-Do:
-
+- Build in new domain detections as IoCs / Stamus labs
 
 Done:
 - P-384 ECDSA and ML-DSA keys
