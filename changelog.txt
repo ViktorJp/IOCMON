@@ -1,3 +1,18 @@
+v2.4.3    - (TBD)
+          - PATCH: Added UPnP Exceptions under 10.5, item 7. Trusted devices, such as a game console, can now
+            open ports through UPnP without raising an alert. Matching rules are logged as INFO instead.
+            Exceptions can be picked from the UPnP rules open now, chosen from your known devices, or typed
+            in as an IP or MAC address. Each one can be limited to a port or port range, and can have a short
+            note.
+          - PATCH: Removed all Kairos and Astraea integrations, including its 10.6 menu item, alert and email
+            details, and web page info. The router's own lookups for these tools are now checked like any
+            others. While this may change the average risk profile a little more, I absolutely refuse to
+            stand by as the Astreae/Kairos add-in's author continues to belittle, name-call, terrorize and
+            threaten other SNB members, while continuing to leverage extraordinary amounts of pressure while
+            having zero patience or empathy for those learning what it takes to help bring better security
+            controls to their tools. I am no longer entertaining any of this or supporting any of this
+            author's add-in scripts. 
+            
 v2.4.2    - (December 23, 2026)
           - PATCH: Updates are now installed only when their signature is verified. Unsigned downloads, or
             ones your router can't check, are refused instead of installed with a warning. Copies you place
