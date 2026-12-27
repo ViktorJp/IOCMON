@@ -1,4 +1,4 @@
-v2.4.3    - (TBD)
+v2.4.4    - (TBD)
           - PATCH: Added UPnP Exceptions under 10.5, item 7. Trusted devices, such as a game console, can now
             open ports through UPnP without raising an alert. Matching rules are logged as INFO instead.
             Exceptions can be picked from the UPnP rules open now, chosen from your known devices, or typed
