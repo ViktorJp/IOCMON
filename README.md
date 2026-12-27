@@ -26,6 +26,7 @@ Threat View:
 <img width="680" height="731" alt="image" src="https://github.com/user-attachments/assets/7091406e-8e75-4fc5-9bb6-896de8a9d8d4" />
 
 -----
+
 # IOCMON — User Manual
 
 ## What is IOCMON?
@@ -85,18 +86,6 @@ then reuses the last value it read for that setting. If `timeout` is missing whe
 carries on without it, logs a warning, and asks again at the next start. It can also be installed at any time from
 Configuration Menu item 9, Optional Entware Components (item 4).
 
-## Release signing
-
-  Every release of `iocmon.sh` and `iocmon.asp` is signed (ECDSA P-256, SHA-256). IOCMON checks each update against the
-  key built into the copy you already run, and shows the result on its dashboard as
-  `IOCMON Authenticity: script [ok] | web ui [ok]`.
-
-  Release key fingerprint (SHA-256 of the public key):
-
-  ```
-  9165994b1eaaee8b6875a0109a4986eb90923fb64887ca486862d2e44f7f37bf
-  ```
-
 ### 2. First run — initial setup
 
 Run the script for the first time:
@@ -123,12 +112,11 @@ The first time IOCMON runs with no existing config, it walks you through a short
   when the drive becomes read-only or unavailable, and another when it is writable again.
 - **Import settings (optional).** You can load a `.ioc` export from a previous installation. If you do, setup
   skips the settings question below and goes straight to the web interface question.
-- **Default settings or all functionality.** The default (recommended) keeps the shipped settings: only
-  Critical alerts raise the banner and an email, and the detections most likely to cause noise stay off.
-  **Enable all** also sets the alert level to All and switches on DNS watch, the DNS tunneling heuristic,
-  permission-change watch and quarantine. DNS watch turns on dnsmasq query logging (`log-queries` in
+- **Mode of Operation.** Choose **Q** (Quiet), **B** (Balanced, the default when you press Enter) or **S** (Security
+  Analyst); see **Choosing a Mode of Operation** below. Setup then lists every setting the mode changed, as
+  "current -> new". Security Analyst turns on DNS watch, which turns on dnsmasq query logging (`log-queries` in
   `dnsmasq.conf.add`) and restarts dnsmasq, unless AdGuard Home answers DNS, in which case add its login at
-  Advanced Settings → DNS Watch, item 12. Skynet import, autostart and auto-update stay off either way.
+  Advanced Settings → DNS Watch, item 12. Autostart and auto-update stay off in every mode.
 - **API keys.** A short note lists the optional services that need a free API key (URLhaus and ThreatFox
   through one abuse.ch Auth-Key, Q-Feeds and AbuseIPDB) and where to get them. Setup doesn't ask for keys:
   enter them later under Configuration Menu item 2.
@@ -183,6 +171,15 @@ show the name the device had at the time. Exceptions, the OTX report and repeat-
 `iocmon.asp` carries a digital signature at the end of the file, made with the author's private key; IOCMON checks it with the
 public key built into the copy you already run, using the router's own `openssl`.
 
+A fourth line, **Methods**, names the signatures that authenticated the script, for example `ECDSA P-256`, or
+`ML-DSA-87 + ECDSA P-384` once releases carry two signatures: an ECDSA one (P-256, P-384 or P-521) or RSA-PSS, and a
+post-quantum one (built to resist future quantum computers): ML-DSA-44, -65 or -87, or one of the SLH-DSA sets. A release
+may also carry a post-quantum signature alone, such as `ML-DSA-65`. Checking a post-quantum signature needs OpenSSL 3.5 or
+later on the router, from the firmware or Entware's `openssl-util`. With an older one, IOCMON checks the ECDSA signature
+alone and the line reads `ECDSA P-384 (post-quantum: needs OpenSSL 3.5)`; a release signed post-quantum alone can't be
+checked there and reads as unchecked. Where the post-quantum signature can be checked, a copy is accepted only if both
+signatures match. Hovering over the Authenticity line on the web page shows the same.
+
 | Word | Meaning |
 |---|---|
 | `ok` (green) | The signature matches: this is the file the author released, unchanged. |
@@ -203,21 +200,34 @@ Acknowledge on the web page, to clear the banner. The Authenticity line keeps sh
 IOCMON is restarted (stopped and started again, or the router rebooted); IOCMON restarting itself into the verified copy or into an
 update doesn't count. A copy with no signature at all is not replaced: it shows `unsigned` with the warning above.
 
-Updates are checked before they run:
-- **Configuration Menu (8), the web page's Install Update and `-autoupdate`:** a download with a signature that doesn't match is
-  refused and the installed version stays. A download with no signature is installed, with the warning.
+Updates are checked before they run. A download is installed only when all of these hold:
+- its release signature matches a key the installed copy trusts. A download with no signature, or one this router can't check
+  (no `openssl`, or only a post-quantum signature without OpenSSL 3.5), is refused like one whose signature doesn't match;
+- it was signed as `iocmon.sh` (the page as `iocmon.asp`), so a file signed for another script with the same key is refused;
+- it isn't older than the installed version, unless you chose to go back to that version in Configuration Menu (8).
+
+Where each rule applies:
+- **Configuration Menu (8), the web page's Install Update and `-autoupdate`:** a refused download is deleted and the installed
+  version stays. The screen, the web page and the log say why. `-autoupdate` only downloads when a newer version is published.
 - **AMTM:** AMTM writes the new file over the old one. The copy you were running then checks it, and puts the last verified
-  copy (`/jffs/addons/iocmon.d/iocmon.sh.verified`) back if the signature doesn't match.
-- **A file replaced by other means** while the monitor runs is checked the same way before IOCMON restarts into it, and the
-  last verified copy is put back if it doesn't match.
+  copy (`/jffs/addons/iocmon.d/iocmon.sh.verified`) back if it is refused. While AMTM downloads and checks, IOCMON holds its
+  maintenance lock, so a running monitor doesn't act on the half-checked file. AMTM only installs Stable releases: when IOCMON
+  is set to Beta releases, the installed copy stays, and the AMTM screen and the log say so. Update a Beta install from
+  Configuration Menu (8), or switch to Stable there.
+- **A file you copy over `iocmon.sh` by hand** while the monitor runs is checked before IOCMON restarts into it, and the last
+  verified copy is put back if its signature doesn't match. A copy with no signature, or one this router can't check, is still
+  used, with the warning above, so you can install a build or an older release by hand.
 - Each of these replacements shows the `restored` banner and status. After an AMTM update while IOCMON isn't running, they
   appear when IOCMON next starts.
-- **The web page:** a downloaded page with a signature that doesn't match is refused and the old page kept.
-- `-autoupdate` never installs an older version. Going back to an older version is still possible from Configuration Menu (8).
+- **The web page:** a downloaded page is refused, and the old page kept, under the same rules.
+- A router without `openssl` can't check a download, so it can't update itself: copy a release from the IOCMON GitHub page by
+  hand. Every published copy, Beta included, must be signed, or routers refuse it.
+- A release signed before SIGMON wrote the file name into the signature can't be downloaded by this version (the menu's go
+  back to such a release included); install it by hand if you need it.
 
-Astraea also reads these signatures and shows IOCMON as signed. The key's fingerprint is published on the IOCMON GitHub
+The key's fingerprint is published on the IOCMON GitHub
 page. Note that a copy changed on purpose could also remove its own warning, so the checks that count are the ones the
-installed copy makes before a new one runs, and Astraea's independent check.
+installed copy makes before a new one runs.
 
 **Hotkeys** (press the letter, no Enter needed):
 
@@ -232,8 +242,10 @@ installed copy makes before a new one runs, and Astraea's independent check.
 | `o` | Switch the "Recent" panel and `v` back to IoC detections |
 | `h` | Switch the "Recent" panel and `v` to the hash-check log |
 | `u` | Switch the "Recent" panel and `v` to the AbuseIPDB reputation log |
-| `z` | IoC Detections panel only: add a numbered `dns` entry's base domain to the DNS Exceptions list |
+| `z` | IoC Detections panel only: mark a numbered `dns` entry's base domain Allowed for 1 day, 7 days or always |
+| `m` | IoC Detections panel only: show (or hide again) the panel's extra hotkeys, `n` and `s`, on a second header line; the countdown keeps running |
 | `n` | IoC Detections panel only: show a quick OTX AlienVault Threat Report (last 7 days, sorted by date, 20 per page); any key returns to the main screen |
+| `s` | IoC Detections panel only: open Skynet's **Recently Blocked by IOCMON's Lists** screen; `e` returns to the main screen |
 | `r` | Clear whichever log the "Recent" panel is currently showing (asks for confirmation first) |
 | `r!` | Instantly clears that same log with no confirmation — type both characters, then Enter |
 | `t` | Simulate a detection end-to-end (using a real, currently-loaded feed indicator) to confirm alerting works — including a live AbuseIPDB reputation lookup when that check is on |
@@ -251,7 +263,8 @@ IOCMON from anywhere, menus included, and removes its lock file.
 
 ## Configuring IOCMON to Do What You Want
 
-Everything is reachable from the **Configuration Menu** (`c` from the main screen, or `iocmon -setup`):
+Everything is reachable from the **Configuration Menu** (`c` from the main screen, or `iocmon -setup`). Its first
+section, **Choose your Mode of Operation**, holds `(Q)`, `(B)` and `(S)`; the numbered items follow:
 
 | Item | Purpose |
 |---|---|
@@ -266,6 +279,72 @@ Everything is reachable from the **Configuration Menu** (`c` from the main scree
 | (9) Optional Entware Components | Install `screen`/`findutils`/`jq`, needed for a few optional features, and the required `timeout` (item 4) |
 | (10) Advanced Settings | Every detection toggle and threshold — see the six submenus below |
 | (11) Uninstall IOCMON | Fully remove IOCMON from the router |
+
+### Choosing a Mode of Operation
+
+The top of the Configuration Menu shows four modes, each with a switch that reads YES for the mode your settings match.
+Pressing **Q**, **B** or **S** shows what that mode would change, as "current -> new", and what it leaves as it is, then
+asks before applying it. Each change is written to the activity log. The fourth, **Security Enthusiast Mode**, has no key:
+it reads YES whenever your settings don't match any of the other three.
+
+| | Quiet | Balanced | Security Analyst |
+|---|---|---|---|
+| Banner | Critical alerts only | Critical alerts only | Every alert |
+| Alert emails | One daily summary on days something was found; a few urgent findings right away | Critical alerts right away | Every alert right away |
+| DNS watch and the DNS tunneling heuristic | Off | Off | On |
+| Permission-change watch and quarantine | Off | On | On |
+| Skynet | If installed: its import on, with the high-confidence lists only (turning it off yourself keeps Quiet) | Left as you set it | Left as you set it |
+
+- **Quiet** is for "set it and forget it". The urgent findings still emailed right away are a file matching known
+  malware, IOCMON's own files failing their signature check, and a new or changed SSH key or startup script. Everything
+  else waits for the daily summary. If Skynet is installed, Quiet has it block the addresses on IOCMON's most reliable
+  lists (Feodo Tracker, Spamhaus, ThreatFox and URLhaus); a site you trust can be let through with the Allowed switch.
+- **Balanced** emails Critical alerts right away and keeps Warning and Info alerts in the logs.
+- **Security Analyst** turns every detection on, with the banner and an email for every alert.
+- A mode only sets the items in the table; feeds, keys, exceptions and storage are never changed, and changing them
+  doesn't change the mode. If you change one of the items in the table by hand so your settings no longer match a mode,
+  Security Enthusiast Mode reads YES. If your changes happen to match another mode, that mode reads YES instead. Each
+  change of mode writes one line to the activity log, naming what changed. Choosing a mode again puts its settings back.
+- Quiet's Skynet settings only count while the Skynet import is on: sending all of IOCMON's lists, or Q-Feeds' list,
+  leaves Quiet. Installing Skynet after choosing Quiet keeps you in Quiet; press **Q** again to turn its blocking on.
+- An install from before modes existed reads as Security Enthusiast until you choose one.
+
+### The daily summary email
+
+Turned on by Quiet Mode, or by hand under Advanced Settings → Alerting & Notifications (items 7-9), the summary is sent
+once a day at its set time (08:00 by default) by its own cron entry (`iocmon.sh -summary`). If the router was off then,
+it is sent when IOCMON next runs. It covers the last 24 hours, most serious first. Each finding appears once, with what
+matched, which threat list flagged it (or which of IOCMON's own checks found it), the device on your network, how often
+and when it was seen, and one plain-words line on what to do. A status section follows: whether the monitor is running,
+the storage, when the threat lists were last updated, how many indicators they hold, and the detections by type.
+
+On a day with nothing found, no email is sent, unless you turn on *Also send the summary on days with nothing found*
+(item 8); then you get a short "all clear" with the same status figures. A failed send is retried hourly, up to three
+times a day.
+
+### Allowing a trusted item (the Allowed switch)
+
+When IOCMON flags something you know is harmless, or blocks a site you trust, mark it **Allowed** for **1 day**,
+**7 days** or **Always**:
+
+- On the web page: the *Allowed* switch at the right of an IoC Detections row, of a Recently Blocked row, or of an
+  Exceptions panel entry. It reads **Allowed: Off**, the time left in amber (for example **Allowed: 6d 23h**, the exact
+  end time shows when you hover over it), or **Allowed: Always** in green. Clicking it asks for how long, or offers to
+  change the time or stop allowing it.
+- In the terminal: the `(z)` hotkey for DNS rows, Skynet's Recently Blocked list (Network & System Watches, item 7, or
+  `(m)` then `(s)` on the main screen), and Alerting & Notifications item 10, which lists the timed ones.
+- What it covers: a DNS row allows the base domain and its subdomains, a connection row the remote address, a file row
+  the file, a cron row the entry. Brute-force, NVRAM, NAT rule, `/etc` critical-file and add-on signature rows can't be
+  allowed.
+- **Always** adds the item to its exception list, as before. **1 day** and **7 days** end on their own: the item is then
+  checked normally again, so nothing stays allowed by mistake. While an item is allowed for a time, a hit is still written
+  to the IoC log as Info ("Allowed by you until ..."), with no banner and no email.
+- **Skynet:** allowing an address that Skynet blocks because of IOCMON's lists adds it to Skynet's whitelist, so the site
+  works again straight away. When a 1-day or 7-day allowance ends, the whitelist entry is removed and the block returns
+  at once. Switching an **Always** address back off ("I made a mistake") removes it from the IP exceptions and the
+  whitelist and re-imports IOCMON's list into Skynet straight away, so it is blocked again within about 2 minutes.
+  If Skynet is busy, IOCMON says so and tries the removal again each cycle.
+- Allowing never covers certificates (IOCMON doesn't inspect them), and Skynet blocks by address, not by site name.
 
 ### NetAPI Compromised Sites (no key needed, on by default)
 
@@ -310,6 +389,10 @@ and domains (a few hundred thousand entries). It is off by default. Create a fre
 token at tip.qfeeds.com, switch Q-Feeds on, then enter it under *Q-Feeds API Key*. The lists are downloaded
 about once a day (adjustable under *Q-Feeds refresh*) and stored on your USB drive; they are not available in
 the reduced JFFS-only mode. Alerts from this source read `qfeeds` / `osint-ip` or `osint-domain`.
+
+Q-Feeds is meant for advanced users. Its lists are less curated than the other feeds and hold many older addresses
+on shared hosting and cloud providers, so expect more false positives. Switching it on shows this warning and asks
+you to confirm with y; switching it off asks nothing.
 
 ### Optional: AbuseIPDB reputation check
 
@@ -378,7 +461,10 @@ not downloaded yet, are not searched, and IPv6 can't be looked up because the fe
 **"I want to control email alerts"** → *Alerting & Notifications*
 Turn alert emails on/off, and cap how many can send per hour (0 = unlimited) — useful if you're worried about
 a noisy detection flooding your inbox. Choose whether the on-screen SECURITY ALERT banner appears at the top
-of the dashboard (default) or just above the timer/hotkey line at the bottom.
+of the dashboard (default) or just above the timer/hotkey line at the bottom. Item 6 sends alert emails right away or
+only in the daily summary (the urgent findings listed under Quiet Mode still go right away); items 7-9 turn the daily
+summary on, also send it on days with nothing found, and set its time; item 10 lists the items Allowed for 1 or 7 days.
+The Mode of Operation sets items 4, 6 and 7 for you.
 
 **Alert severity and the alert level.** Every alert has a severity, shown as its colour in the dashboard's
 "Recent IoC Detections" panel and on the web page:
@@ -405,12 +491,14 @@ visiting them is harmless.
 **"I want to watch DNS lookups against known-bad domains, or catch DNS tunneling"** → *DNS Watch & Tunneling
 Detection*
 IOCMON reads lookups from the router's own dnsmasq by default. It can read them from AdGuard Home, Pi-hole or
-Technitium DNS Server instead, set by *DNS query source* (item 11); each has its own section below.
+Technitium DNS Server instead, set by *DNS query source* (item 2); each has its own section below. The menu shows only
+the settings that belong to the chosen source (dnsmasq and NextDNS: items 8-11; AdGuard Home: 12-16; Pi-hole: 17-23;
+Technitium: 24-28), and every item keeps its number whichever source is chosen.
 Turn on feed-based DNS matching (this also offers to enable the router's own dnsmasq query logging, which it
 needs to see anything). Turning the DNS watch back off removes that query-logging line and restarts dnsmasq,
 so the router stops logging every lookup. IOCMON finds where dnsmasq's queries are written automatically
 (normal syslog, a `log-facility=` file, or a syslog-ng/scribe `dnsmasq.log`); if your setup routes them somewhere
-it can't detect, set the file path yourself under *DNS query log file*. IOCMON remembers its place in that file by
+it can't detect, set the file path yourself under *dnsmasq query log file* (item 8). IOCMON remembers its place in that file by
 byte position and reads only the lines added since the last cycle, so a large log (Diversion's can pass 100 MB a day)
 costs no more to watch than a small one. When the log is rotated (`-1`, `1` or `.1`), the unread end of the old copy
 is read first. On the first run, or if its place is lost, at most the last 4 MB are read. Add domains to the exceptions list for known false positives (e.g. a CDN flagged only
@@ -423,7 +511,7 @@ DNS watch reads each log line once: the lines counted at the start of a check ar
 written during the check wait for the next one. When the syslog rotates, the unread lines at the end of
 `syslog.log-1` are read before the new file. Domain matching ignores case.
 
-*Shared-hosting domains* (item 3) is a second list, preloaded with sites such as github.com, amazonaws.com,
+*Shared-hosting domains* (item 4) is a second list, preloaded with sites such as github.com, amazonaws.com,
 microsoft.com, google.com, youtube.com, roblox.com, steamcommunity.com, `in-addr.arpa` and `ip6.arpa`. Upgrading from
 v2.0.10 or earlier adds google.com, youtube.com, googlevideo.com, ytimg.com, youtu.be and ggpht.com to an existing list
 once. Feeds such as URLhaus list these
@@ -432,8 +520,20 @@ domains, or any subdomain, is kept in the log as Info rather than dropped. Unlik
 hidden: in the Critical Only level it just never raises the banner or email. Edit the list like any other; entries
 must be plain domain names.
 
+**NextDNS.** The NextDNS CLI, installed on the router with `setup-router`, listens on `127.0.0.1:5342` and leaves
+dnsmasq answering on port 53, forwarding every lookup to it. So dnsmasq still sees each device's lookup with its real
+LAN address. Choose *NextDNS* as the *DNS query source* (item 2), or leave it on `auto` or `dnsmasq`: all three read
+dnsmasq's query log, so they check the same lookups, and dnsmasq's items 8-11 apply. Choosing NextDNS warns when
+NextDNS isn't found on the router, and the menu then shows "not detected" beside it. IOCMON recognises
+the setup (`server=127.0.0.1#5342` in `/etc/dnsmasq.conf` while NextDNS's process runs) and shows "forwarding to
+NextDNS" on the dashboard's `dns:` row and at *DNS query source*. NextDNS's own query log (syslog or its log file) is
+not read. Turning DNS watch on only adds `log-queries` to `dnsmasq.conf.add`; NextDNS writes its lines through
+`dnsmasq.postconf`, so the two don't touch each other. Expect one Critical "startup script" alert each time NextDNS is
+installed, runs its setup again or is uninstalled: it rewrites `dnsmasq.postconf` (and `dnsmasq-sdn.postconf` for guest
+networks), which IOCMON watches. Acknowledge it when you made that change.
+
 **AdGuard Home.** When AdGuard Home runs on the router, it answers DNS on port 53 and dnsmasq never sees your
-devices' lookups. With *DNS query source* (item 11) on `auto` (the default), IOCMON notices this and reads AdGuard
+devices' lookups. With *DNS query source* (item 2) on `auto` (the default), IOCMON notices this and reads AdGuard
 Home's own query log through its API instead; the other two choices force one source. Everything else (feeds,
 exceptions, the tunneling heuristic, alerts, emails, AbuseIPDB) works the same.
 - Enter the login you use for AdGuard Home's web page under *AdGuard Home API login* (item 12). The menu shows
@@ -450,7 +550,7 @@ exceptions, the tunneling heuristic, alerts, emails, AbuseIPDB) works the same.
   address, e.g. `http://192.168.50.1:3000`, under *AdGuard Home API address* (item 13); `auto` goes back to the yaml.
 - **Backup AdGuard Home (optional).** If you run a second AdGuard Home, for example behind a Keepalived virtual IP,
   enter its login under item 14 and its address under item 15; each has its own port and login, and the two can run
-  different versions. With an AdGuard Home that isn't on the router, set *DNS query source* (item 11) to AdGuard Home.
+  different versions. With an AdGuard Home that isn't on the router, set *DNS query source* (item 2) to AdGuard Home.
   IOCMON tries the primary at the start of every check, and reads the backup only if the primary has no login, can't
   be reached, or its query log can't be read. It continues from the last query it checked, so a takeover loses
   nothing. While the backup is in use, the dashboard and web page show its address in yellow, and the log records the
@@ -465,7 +565,7 @@ exceptions, the tunneling heuristic, alerts, emails, AbuseIPDB) works the same.
   AdGuard Home already blocked* (item 16) to be alerted when a device keeps trying a known-bad domain anyway.
 
 **Pi-hole.** Pi-hole v6 is supported, either on another machine or on the router itself (the Entware port of
-Pi-hole). `auto` never picks Pi-hole: set *DNS query source* (item 11) to 4, Pi-hole. Pi-hole v5 uses a different
+Pi-hole). `auto` never picks Pi-hole: set *DNS query source* (item 2) to 4, Pi-hole. Pi-hole v5 uses a different
 API and is not supported; IOCMON says so in the log and the menu if it finds one.
 - **Read method (item 17):** *API* reads Pi-hole's query API (needs Entware `jq`). *Log file* reads its `pihole.log`,
   which is the same format as dnsmasq's log, so it also gives AbuseIPDB the IP each domain was answered with (the API
@@ -477,7 +577,9 @@ API and is not supported; IOCMON says so in the log and the menu if it finds one
   under Settings → Web interface / API (Expert mode): it skips two-factor login and can be revoked on its own. Your
   web password also works, unless two-factor login is on. It is kept base64-encoded in `iocmon.cfg` like the AdGuard
   Home login, is sent to Pi-hole on stdin, and is left out of exports when you answer "no". IOCMON keeps one Pi-hole
-  session in RAM and reuses it, so it doesn't use up Pi-hole's limited API sessions.
+  session per Pi-hole in `/jffs/addons/iocmon.d/pihole_sid.1`/`.2` and reuses it, also after a reboot, so it doesn't use
+  up Pi-hole's limited API sessions (16 by default). It logs a session out when you change that Pi-hole's address or
+  password, remove the backup Pi-hole, reset the settings or uninstall.
 - **Log file (item 18 in log mode):** `auto` looks for `/opt/var/log/pihole/pihole.log`, then
   `/var/log/pihole/pihole.log`; a remote Pi-hole's log can be used if it is mounted on the router. The Entware port
   turns query logging off by default (`dns.queryLogging = false` in `pihole.toml`) to save wear on the drive; IOCMON
@@ -492,7 +594,7 @@ API and is not supported; IOCMON says so in the log and the menu if it finds one
 - As with AdGuard Home, the first check starts from "now", and later checks read every query since the previous one.
 
 **Technitium DNS Server.** Technitium, on another machine or in Docker, is read through its API. `auto` never picks it:
-set *DNS query source* (item 11) to 5, Technitium.
+set *DNS query source* (item 2) to 5, Technitium.
 - **What Technitium needs:** a query-log app, such as **Query Logs (Sqlite)** from its App Store (Apps → App Store).
   Without one, Technitium keeps no query log that can be read, and IOCMON says so in the log and the menu. IOCMON finds
   the installed app by itself. It also needs Entware `jq`.
@@ -515,7 +617,8 @@ set *DNS query source* (item 11) to 5, Technitium.
 **"I want to catch brute-force login attempts"** → *Brute-Force Login Detection*
 Two independent layers: a **burst** alert (N failed logins from one IP within a single check) and a
 **sustained** alert (N failed logins from one IP across a longer sliding window, for an attacker deliberately
-staying under the burst threshold). Tune both thresholds and the sustained window size here.
+staying under the burst threshold). The sustained alert repeats at most every 6 hours, and only when that address
+fails to log in again. Tune both thresholds and the sustained window size here.
 
 **"I want to watch files/folders for tampering"** → *Filesystem Integrity & Cron Watch*
 This is the largest section — how often to scan, which folders to watch, and four ways to exclude noise:
@@ -554,6 +657,19 @@ after 15 minutes, IOCMON stops it (and anything it started), logs an ERROR, keep
 it tries again at the next feed refresh rather than at once. A rule removal gets 3 minutes. This keeps a stuck Skynet
 from stopping IOCMON's own detection. If it happens, check Skynet with `sh /jffs/scripts/firewall debug info`.
 
+Network & System Watches shows whether the Skynet import is on, then item 6 (**Skynet Firewall Import Settings**) and
+item 7 (**Recently blocked by IOCMON's lists**). On the settings screen, item 1 turns the import on or off, and item 5
+chooses the lists sent to Skynet: **All** of IOCMON's IP lists, or **High-confidence only** (Feodo Tracker, Spamhaus
+DROP/EDROP, ThreatFox and URLhaus; no NetAPI compromised sites and no Q-Feeds), which blocks fewer legitimate sites.
+Quiet Mode chooses High-confidence. A change applies at the next feed refresh, or at once with item 3. Without Skynet,
+the screen says Skynet was not found and the import can't be turned on.
+
+Item 7 lists **Recently Blocked**: connections Skynet blocked in the last 7 days because the address is on the list
+IOCMON imported, read from Skynet's `[BLOCKED - OUTBOUND]` syslog lines, with the device, port, threat list and, when
+IOCMON saw the lookup, the site name. Choose a row to mark it Allowed (see **Allowing a trusted item**). The same screen
+opens from the main screen: press `m` to show the IoC Detections panel's extra hotkeys, then `s`. Without Skynet, or
+with the import off, it says so instead of listing anything.
+
 **"I want to change how often it checks, how much it logs, or how it updates itself"** → *General / Script
 Behavior*
 Main loop interval, log size cap, where the activity log lives, whether to autostart on reboot, IOCMON's own
@@ -584,22 +700,27 @@ spreadsheet treats it as text: login names and domains in these logs can be chos
 (*Clear IoC Detections Log*, *Clear Dropbear Log* and so on), after a confirmation. It does exactly what the `(R)` hotkey
 does: the whole log on the router and its rotated copies are erased, for the page and the IOCMON screen alike.
 
-**Exception switch.** IoC Detections rows that have an exception list show an *Exception* switch on the right. Turning it on
-(after a confirmation) adds the item to its list; turning it off removes it. Rows already in the log stay; the exception
-only stops future alerts.
-- DNS rows add the base domain, as the `(Z)` hotkey does, so `abc.vod.pv-cdn.net` adds `pv-cdn.net` and its subdomains.
-- Conntrack rows add the destination IP to the IP/CIDR exceptions. Filesystem rows add the file to the excluded files,
-  which stops every filesystem check on it; for a startup script, `.ssh` or `.conf.add` file the confirmation warns in
-  red that IOCMON will no longer watch it for tampering. Cron rows add the entry to the cron exceptions.
-- Brute-force, NVRAM, NAT rule, `/etc` critical-file, Kairos/Astraea signature and simulated rows have no switch.
-- The page never sends the item itself to the router, only a short code. IOCMON looks the code up in its own log and
-  checks the item with the same rules as the menus, so text in a log can't be turned into a command.
-- *Excepted only* in the kind filter shows the rows whose item is excepted.
+**Allowed switch.** IoC Detections rows that can be allowed show an *Allowed* switch on the right (see **Allowing a
+trusted item**). Rows already in the log stay; an allowance only affects future alerts.
+- DNS rows allow the base domain, as the `(Z)` hotkey does, so `abc.vod.pv-cdn.net` allows `pv-cdn.net` and its subdomains.
+- Conntrack rows allow the destination IP. Filesystem rows allow the file, which stops every filesystem check on it; for a
+  startup script, `.ssh` or `.conf.add` file the box warns in red that IOCMON won't report changes to it while it is
+  allowed. Cron rows allow the entry.
+- Brute-force, NVRAM, NAT rule, `/etc` critical-file and simulated rows have no switch.
+- The page never sends the item itself to the router, only a short code (and the duration, as part of a fixed action
+  name). IOCMON looks the code up in its own log and lists and checks the item with the same rules as the menus, so text
+  in a log can't be turned into a command.
+- *Allowed only* in the kind filter shows the rows whose item is allowed.
+
+**Recently Blocked panel.** Shown while the Skynet import is on: the addresses Skynet blocked in the last 7 days because
+of IOCMON's lists, newest first, each with its port, site name if known, the device, how often, the threat list, and an
+Allowed switch to let a trusted site through straight away.
 
 **Exceptions panel.** Hidden by default to keep the page short: its heading shows how many entries the four lists hold, and
 the **Show**/**Hide** button beside it opens or closes the panel (your browser remembers which). Inside are four tabs, like the Logs panel: DNS Domains, IP Addresses, Files and Cron Entries, each showing how many
-entries it holds. One list shows at a time, including entries added in the menus, each with a switch to remove it. Adding an
-exception is only possible from a log row or the menus. The IP Addresses tab shows each entry's note beside it; notes are
+entries it holds. One list shows at a time, including entries added in the menus and items Allowed for a time, each with
+its Allowed switch to change the time or stop allowing it. Allowing an item is only possible from a log row, a Recently
+Blocked row or the menus. The IP Addresses tab shows each entry's note beside it; notes are
 added or changed in the IP/CIDR Exceptions menu (Network & System Watches → item 4), not on the page.
 
 **Threat View.** The **Threat View** button at the left of the button row swaps the dashboard for a live world map of your
@@ -666,35 +787,23 @@ list for nearly every watch instead of forcing you to disable the whole feature:
 - **Filesystem — a file type**: add the extension to the excluded-extensions list (item 6), e.g. `.log`.
 - **Filesystem — one specific file**: add its full path to the excluded-files list (item 7).
 - **Connections — one IP or range**: add it to the IP/CIDR Exceptions list (Network & System Watches → item 4).
+- **UPnP rules of a trusted device**, such as a game console: add the device to the UPnP Exceptions (Network & System
+  Watches → item 5, available while item 3 is on).
+  - `(p)` picks from the UPnP rules open now (start the game or app first): that port only, or any port of the device.
+    `(a)` picks from the devices the router knows, or takes an IP or MAC address, then a port, a range such as
+    `9300-9310`, or Enter for any port. A number edits an entry, `(d)` deletes one, and each can have a short note.
+  - The device is recognized by its **address** or by the **device itself** (its MAC). Use an address only with a DHCP
+    reservation, because otherwise another device could be given it. A MAC follows the device to a new address, but stops
+    matching if the device uses random (private) MAC addresses.
+  - A covered rule writes one INFO line to the activity log instead of an alert. Only UPnP rules are covered: a new manual
+    port forward to the same device still alerts, and so does a UPnP rule to any other device.
+  - Ports used for remote access and file sharing (such as 22 SSH, 23 Telnet, 445 SMB, 3389 Remote Desktop, 5900 VNC) still
+    alert under an "any port" or range entry. Only an entry for that one port covers it.
+  - The port compared is the one on the device, which can differ from the one opened to the internet.
 - **Cron**: use the cron exceptions picker (item 13) to select a specific job from a live numbered list rather
   than retyping it by hand — this survives a managing tool later re-writing that job's own schedule. `(b)` adds
   every current cron job at once (already-excepted ones are skipped), so you can then delete just the ones you
   want watched; `(c)` clears the whole list after a y/n confirmation.
-
-### Working alongside Kairos and Astraea
-
-IOCMON recognizes Kairos (network time hardening) and Astraea (certificate integrity) on its own. Nothing needs
-to be switched on, and nothing changes on a router without them.
-
-- **The router's own lookups.** Astraea checks the certificate of each site your devices visit, and Kairos looks
-  up its time servers, so the router itself looks up those names too. Both add-ons record those lookups in
-  `/tmp/astraea/selfq` and `/tmp/kairos/selfq`. When DNS watch sees a lookup from the router itself (127.0.0.1,
-  ::1 or any of the router's own addresses) for a name listed there within about a minute, it treats it as the
-  add-on's, not a device's: no feed-match or tunneling alert, one INFO line in the activity log (at most once per
-  name every 6 hours), and a count on the DNS cycle line. A device that looked up the same name still alerts as
-  usual, and a router lookup that isn't in those files still alerts too.
-- **Only while Kairos is running.** Kairos's file is used only while its status file `/tmp/kairos/status` was
-  written in the last 3 minutes. An older Kairos without that file is checked through `nvram get kairos_time`
-  instead. If neither shows Kairos running, its lookups are not set aside and alert like any other router lookup.
-- **Astraea's verdict on alerts.** When Astraea is installed, a DNS or connection alert also asks it what it
-  knows about the domain or address (`astraea intel`): **clear**, **confirm**, **unknown** or **contained**,
-  with its reason. The verdict appears on the alert's log line, the web page (and its CSV) and the email. It is
-  information only and never changes an alert's severity, the banner or whether an email is sent. Astraea often
-  hasn't checked a site yet when the alert fires, so **unknown** is common.
-- **Shared query logging.** Astraea adds its own `log-queries` line to `dnsmasq.conf.add` under a marker line.
-  Turning IOCMON's DNS watch off, resetting or uninstalling IOCMON removes only IOCMON's own line.
-- A connection the router makes for Astraea's certificate check to an address on an IP feed still raises a
-  connection alert.
 
 ### The OTX AlienVault Threat Report
 
