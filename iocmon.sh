@@ -1,9 +1,9 @@
 #!/bin/sh
 # ============================================================================================================================
 # iocmon.sh - Asus-Merlin Firmware Security-Intelligence Monitor
-# Version: 2.4.2
+# Version: 2.4.4
 # Sibling to BACKUPMON, STUNMON, TAILMON, VPNMON-R3, RTRMON, KILLMON, ECLIPSEMON, WXMON and PWRMON
-# Last Updated: 2026-Dec-23
+# Last Updated: 2026-Dec-27
 # ============================================================================================================================
 #
 # Description:
@@ -45,16 +45,10 @@
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/state/technitium_cursor(2)        : newest query time (and its address) already read from each Technitium API
 #   /tmp/iocmon_td_cursor.1, .2                                         : the same Technitium read positions when there is no state folder (RAM only)
 #   /tmp/iocmon_td_replies                                              : recent Technitium "domain|ip" answers for the reputation lookup (RAM only)
-#   /tmp/astraea/selfq, /tmp/kairos/selfq                               : read only - the router's own lookups for Astraea/Kairos, set aside by DNS watch
-#   /tmp/kairos/status                                                  : read only - Kairos's state; its selfq is used only while this was written in the last 3 minutes
-#   /tmp/iocmon_selfq_seen, /tmp/iocmon_astraea_intel                   : set-aside lookups already logged, and recent Astraea verdicts for emails (RAM)
-#   /jffs/scripts/kairos.sh(.sig), /jffs/scripts/astraea.sh(.sig)       : read only - each add-on is used only while its script passes the author's release signature
 #   /tmp/iocmon_tv/                                                     : Threat View sampler lock, heartbeat and last sample (RAM)
 #   /tmp/iocmon_devnames                                                : LAN address to device name list, from the router's client list (RAM)
 #   /tmp/iocmon_lastscan                                                : when the monitor last finished a scan, shown in the daily summary (RAM)
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/geoip.txt                   : Threat View IPv4 country table built monthly from IPLocate.io (CC BY-SA 4.0)
-#   /tmp/iocmon_addonsig                                                : last Kairos/Astraea signature check results (.sig and .sig2), re-checked when a file changes (RAM)
-#   /jffs/addons/iocmon.d/addon_pq.ok                                   : Kairos/Astraea copies whose post-quantum .sig2 matched, so a restart needn't check it again
 #   /jffs/addons/iocmon.d/iocmon.sh.verified                            : last copy of this script that passed its release signature check (restored if an update fails)
 #   /jffs/addons/iocmon.d/relsig_alerted                                : script/page copies already alerted as not authenticated
 #   /tmp/iocmon_relsig                                                  : last release signature check results for this script and the web page (RAM)
@@ -135,7 +129,7 @@ doScriptUpdateFromAMTM=true
 
 # -------------------------------------------------------------------------------------------------------------------------
 # Static Variables - please do not change
-version="2.4.2"
+version="2.4.4"
 apppath="/jffs/scripts/iocmon.sh"  # this script's own deployed path
 addonsdir="/jffs/addons/iocmon.d"  # JFFS-side control/config directory
 config="/jffs/addons/iocmon.d/iocmon.cfg"  # persisted key=value config file
@@ -161,7 +155,7 @@ seenalertsramfile="/tmp/iocmon_seen_alerts.db"  # alert dedup records kept in RA
 skynetimportlimit=900  # seconds a Skynet import may run before IOCMON stops it
 skynetremovelimit=180  # seconds one Skynet rule removal may run before IOCMON stops it
 feedslockwarnmins=60  # minutes after which a skipped refresh logs the running one as possibly stuck
-webuiversion="1.7.2"  # web interface page version this script expects
+webuiversion="1.7.3"  # web interface page version this script expects
 webuirecentdays=14  # days of each log published for the page's normal view
 webuirecentrows=2000  # most rows of each log published for the normal view
 webuifullrows=20000  # most rows loaded by Full History
@@ -193,7 +187,7 @@ tvleases="/var/lib/misc/dnsmasq.leases"  # DHCP leases, one source of device nam
 devnmpfile="/jffs/nmp_cl_json.js"  # the router's network map client cache (MAC, name), wired and wireless
 devclientlist="/tmp/clientlist.json"  # clients connected now, per node and band, with their IP
 devarpfile="/proc/net/arp"  # ARP table: IP to MAC for every LAN client, including fixed addresses
-devnamefile="/tmp/iocmon_devnames"  # "<ip> <name>" per LAN client, rebuilt at most once a minute
+devnamefile="/tmp/iocmon_devnames"  # "<ip> <name>" per LAN client (and "<ip> <MAC>" in .mac), rebuilt at most once a minute
 devnamemaxage=60  # seconds the device name list is reused before it is rebuilt
 tvsyslog="/tmp/syslog.log"  # syslog, where Skynet writes its [BLOCKED - INBOUND/OUTBOUND] lines
 geoipurl="https://media.githubusercontent.com/media/iplocate/ip-address-databases/main/ip-to-country/ip-to-country.csv.zip"  # IPLocate.io IP to Country, daily (CC BY-SA 4.0)
@@ -271,21 +265,6 @@ timeoutsec=""                   # seconds before a hung nvram or cru call is kil
 timeoutlng=""                   # longer limit for slower commands
 timeoutpkg="coreutils-timeout"  # Entware package that provides /opt/bin/timeout
 LAN_HostName=""                 # router's lan_hostname, read once and reused by every log line
-# Kairos/Astraea integration settings; the functions are in the marked "Kairos/Astraea integration" section
-enableaddonintegration=1        # 1 = use Kairos/Astraea (selfq set-aside, Astraea intel), each only while its script passes the signature check
-kairosscript="/jffs/scripts/kairos.sh"  # Kairos, verified against kairos.sh.sig before its selfq is trusted
-astraeascript="/jffs/scripts/astraea.sh"  # Astraea, asked for its certificate verdict on an alerted name or address
-selfqpaths="/tmp/astraea/selfq /tmp/kairos/selfq"  # Astraea's and Kairos's own router lookups ("name|type|epoch", RAM, 2 hours), read only
-kairosstatusfile="/tmp/kairos/status"  # Kairos's key=value state (time, dns, updated, version), read only
-selfqseenfile="/tmp/iocmon_selfq_seen"  # "name epoch" of set-aside lookups already logged, so each is logged once per 6 hours
-astraeaintelfile="/tmp/iocmon_astraea_intel"  # "target<TAB>verdict<TAB>reason" of recent Astraea verdicts, RAM only, for alert emails
-addonsignkey="MCowBQYDK2VwAyEAnVDrNhELRjzx0WqOEvgPyzBU3SQXQCjYUW0czBEwqlg="  # Kairos/Astraea author's Ed25519 release key (SHA-256 64c3886c...454059)
-addonpqkey="7d0e66c3a2c77719332da923848b412de6f9c1bc53f64cc2c5409527d949ee10"  # Kairos/Astraea author's SLH-DSA-SHA2-128s (post-quantum) release key, hex, for each release's .sig2
-addonpqpem="MDAwCwYJYIZIAWUDBAMUAyEAfQ5mw6LHdxkzLakjhItBLeb5wbxT9kzCxUCVJ9lJ7hA="  # the same key as OpenSSL reads it (PEM body)
-addonpqkeep="/jffs/addons/iocmon.d/addon_pq.ok"  # "ok sha256 sig-md5 key" of add-on copies whose .sig2 matched, so a restart doesn't run the slow awk check again
-addonsigstate="/tmp/iocmon_addonsig"  # "name|md5 of script+sig+sig2|ok/bad/nosig/nosig2/noossl/unchecked|reason" of the last signature checks, RAM only
-addonopensslpaths="/opt/bin/openssl /usr/sbin/openssl /usr/bin/openssl"  # where an OpenSSL 3 able to check Ed25519 (and 3.5+ SLH-DSA) signatures is looked for
-astraealogmark="# Astraea: site names for certificate checks"  # marker line Astraea writes above its own log-queries in dnsmasq.conf.add
 aghyamlpaths="/opt/etc/AdGuardHome/AdGuardHome.yaml /opt/etc/AdGuardHome.yaml /jffs/addons/AdGuardHome.d/AdGuardHome.yaml"
 phmethod="api"                  # primary Pi-hole: api = read its v6 query API, log = read its pihole.log
 phurl=""                        # primary Pi-hole API base URL - blank = read webserver.port from this router's pihole.toml
@@ -313,6 +292,8 @@ nextdnspidfile="/tmp/nextdns.pid"  # pid file the NextDNS CLI writes while it ru
 tdcursorram="/tmp/iocmon_td_cursor"  # Technitium read position, .1/.2 per server, used only when there is no state folder
 enableconntrackwatch=1          # poll nf_conntrack for IP matches
 ipexceptions=""                 # space-separated single IPs or CIDR ranges never matched against a feed by checkconntrack
+upnpexceptions=""               # newline-separated "<LAN ip or MAC>|<port, range or empty>|<note>" lines whose new UPnP rules never alert
+upnpriskyports="21 22 23 111 135 137 138 139 445 512 513 514 548 873 2049 3389 5555 5900 5901 5985 5986"  # remote-access and file-sharing ports only a single-port UPnP exception covers
 ipexceptionnotes=""             # newline-separated "<entry>|<note>" lines, a short note per ipexceptions entry
 enableskynetimport=0            # push current IPv4 feed indicators into Skynet Firewall's own ban list, tagged IOCMON - see syncskynetimport()
 skynetimportqfeeds=0            # also include Q-Feeds' much larger, lower-confidence OSINT IP list in that Skynet import
@@ -805,7 +786,7 @@ checkscriptreplaced()
 # ===== Release signature: IOCMON's own script and web page =====
 
 # -------------------------------------------------------------------------------------------------------------------------
-# releasepubkeys prints the IOCMON release public key(s); the signing tool writes them here, and Astraea reads them too
+# releasepubkeys prints the IOCMON release public key(s); the signing tool writes them here
 
 releasepubkeys()
 {
@@ -814,10 +795,6 @@ releasepubkeys()
 MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEX6RnCKn+9zvzU0uPgGtGS3ljUIoFvd4J
 rj50ziVB5vazMzOoNWL9eQnM+TjmLtY7phWjSGaL7Xgw6FYD/1tRVLwnBb+ePx1k
 s9EjdsnuaV0MHSzYmw+HNmjlZ+mL5tub
------END PUBLIC KEY-----
------BEGIN PUBLIC KEY-----
-MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGzro3IzeUaM8MtRs8Q6HzIV9EtOD
-T5B6NSALL88fLmRYMaSOokJU9i50RnKM7gvcB/I1SSK0WbGhSPNFaeSUuw==
 -----END PUBLIC KEY-----
 -----BEGIN PUBLIC KEY-----
 MIIKMjALBglghkgBZQMEAxMDggohAF3llC7fDBGuujMdvOYFKszv8S9xQireBGin
@@ -1724,11 +1701,11 @@ migratesharedhosts()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# excsnapshot records the four exception lists as last loaded, so excmergedisk can tell which ones this process changed
+# excsnapshot records the exception lists as last loaded, so excmergedisk can tell which ones this process changed
 
 excsnapshot()
 {
-  excsnapdns="$dnsexceptions"; excsnapip="$ipexceptions"; excsnapfile="$fsexcludefiles"; excsnapcron="$cronexceptions"; excsnapipnotes="$ipexceptionnotes"; excsnapped=1
+  excsnapdns="$dnsexceptions"; excsnapip="$ipexceptions"; excsnapfile="$fsexcludefiles"; excsnapcron="$cronexceptions"; excsnapipnotes="$ipexceptionnotes"; excsnapupnp="$upnpexceptions"; excsnapped=1
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -1743,6 +1720,7 @@ excmergedisk()
   if [ "$fsexcludefiles" = "$excsnapfile" ]; then d="$(. "$config"; printf '%s.' "$fsexcludefiles")"; fsexcludefiles="${d%.}"; fi
   if [ "$cronexceptions" = "$excsnapcron" ]; then d="$(. "$config"; printf '%s.' "$cronexceptions")"; cronexceptions="${d%.}"; fi
   if [ "$ipexceptionnotes" = "$excsnapipnotes" ]; then d="$(. "$config"; printf '%s.' "$ipexceptionnotes")"; ipexceptionnotes="${d%.}"; fi
+  if [ "$upnpexceptions" = "$excsnapupnp" ]; then d="$(. "$config"; printf '%s.' "$upnpexceptions")"; upnpexceptions="${d%.}"; fi
   excsnapshot
 }
 
@@ -1851,6 +1829,7 @@ saveconfig()
     echo 'enableconntrackwatch='$enableconntrackwatch
     echo 'ipexceptions="'"$ipexceptions"'"'
     printf "ipexceptionnotes='%s'\n" "$(printf '%s' "$ipexceptionnotes" | sed "s/'/'\\\\''/g")"
+    printf "upnpexceptions='%s'\n" "$(printf '%s' "$upnpexceptions" | sed "s/'/'\\\\''/g")"
     echo 'enableskynetimport='$enableskynetimport
     echo 'skynetimportqfeeds='$skynetimportqfeeds
     echo 'skynetimportscope="'"$skynetimportscope"'"'
@@ -1902,7 +1881,6 @@ saveconfig()
     echo 'track='$track
     echo 'otxreportsort="'"$otxreportsort"'"'
     echo 'enablewebui='$enablewebui
-    echo 'enableaddonintegration='$enableaddonintegration
     echo "$configendmark"
   } > "$tmpcfg" 2>/dev/null
 
@@ -2880,6 +2858,7 @@ veditlist()
         ;;
       [Dd])
         [ "$count" -eq 0 ] && continue
+        echo ""
         read -p "Delete which entry number? (1-$count, blank to cancel): " delnum
         if echo "$delnum" | grep -qE '^[0-9]+$' && [ "$delnum" -ge 1 ] && [ "$delnum" -le "$count" ]; then
           set -- $list
@@ -4123,16 +4102,18 @@ vadvancednetwork()
     echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(2)${CClear} : "; padright "Watch security-relevant NVRAM vars (SSH/Telnet, WAN DNS, JFFS)" 68; echo -e ": $(booleantoyesno "$enablenvramwatch")"
     menurow "(3)" "Alert on new port-forward/DMZ/UPnP rules exposing LAN to WAN" "$(booleantoyesno "$enablefwrulediff")" 68 "$enablefsintegrity"
     menurow "(4)" "IP/CIDR Exceptions (excluded from conntrack feed matching)" "${CGreen}$(echo "$ipexceptions" | wc -w | tr -d ' ')${CClear} entries" 68 "$enableconntrackwatch"
+    upnpon=0; [ "$enablefsintegrity" -eq 1 ] && [ "$enablefwrulediff" -eq 1 ] && upnpon=1
+    menurow "(5)" "UPnP Exceptions (trusted devices that item 3 doesn't alert on)" "${CGreen}$(printf '%s\n' "$upnpexceptions" | grep -c .)${CClear} entries" 68 "$upnpon"
     echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite} | ${CClear}"
     echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite} |-${CClear} : "; padright "Skynet Firewall Import Integration Enabled?" 68; echo -e ": $(booleantoyesno "$enableskynetimport")"
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(5)${CClear} : "; padright "Skynet Firewall Import Settings" 68; echo -e ": ${CGreen}View${CClear}"
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(6)${CClear} : "; padright "Recently blocked by IOCMON's lists - Mark a trusted site Allowed" 68; echo -e ": ${CGreen}View${CClear}"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(6)${CClear} : "; padright "Skynet Firewall Import Settings" 68; echo -e ": ${CGreen}View${CClear}"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(7)${CClear} : "; padright "Recently blocked by IOCMON's lists - Mark a trusted site Allowed" 68; echo -e ": ${CGreen}View${CClear}"
     echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite} | ${CClear}"
     echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(e)${CClear} : Return to Advanced Settings${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo ""
-    read -p "Please select? (1-6, e=Exit): " sel
+    read -p "Please select? (1-7, e=Exit): " sel
     case "$sel" in
       1) togglesetting enableconntrackwatch ;;
       2) togglesetting enablenvramwatch ;;
@@ -4140,8 +4121,9 @@ vadvancednetwork()
       4) [ "$enableconntrackwatch" -eq 1 ] && veditlist ipexceptions "${advsettingsmenunum}.5.4 IP/CIDR Exceptions" "a single IP, e.g. 204.44.63.22, or a CIDR range, e.g. 204.44.0.0/16" \
            "A single IP (204.44.63.22) or a CIDR range (204.44.0.0/16) that conntrack should never compare" \
            "against a feed - checked and excluded first, before any feed indicator is ever considered." ;;
-      5) vskynetintegration ;;
-      6) vskynetblocked ;;
+      5) [ "$upnpon" -eq 1 ] && vupnpexceptions ;;
+      6) vskynetintegration ;;
+      7) vskynetblocked ;;
       [Ee]) break ;;
       [Ee]!) exitallmenus=1; break ;;
       *) ;;
@@ -4159,7 +4141,7 @@ vskynetintegration()
   while true; do
     [ "$exitallmenus" -eq 1 ] && break
     clear
-    echo -en "${InvGreen} ${InvDkGray}${CWhite} "; padright "${advsettingsmenunum}.5.5 Skynet Firewall Import Integration" 136; echo -e "${CClear}"
+    echo -en "${InvGreen} ${InvDkGray}${CWhite} "; padright "${advsettingsmenunum}.5.6 Skynet Firewall Import Integration" 136; echo -e "${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} If Skynet Firewall is installed, IOCMON can push its own current IPv4 threat-feed indicators directly into Skynet's ban list, tagged${CClear}"
     echo -e "${InvGreen} ${CClear} \"IOCMON\" so they are always identifiable and can be found or removed independently of Skynet's own manual and automatic bans.${CClear}"
@@ -4178,7 +4160,7 @@ vskynetintegration()
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} Disabling this feature removes every IOCMON-tagged entry from Skynet first, before the setting is saved. Items (3) and (4) below${CClear}"
     echo -e "${InvGreen} ${CClear} let you force a fresh import or a full removal on demand, without waiting for the next scheduled feed refresh. Item (5) chooses whether${CClear}"
-    echo -e "${InvGreen} ${CClear} all of IOCMON's lists or only the high-confidence ones are sent. What Skynet blocked because of them is listed at ${advsettingsmenunum}.5 item (6).${CClear}"
+    echo -e "${InvGreen} ${CClear} all of IOCMON's lists or only the high-confidence ones are sent. What Skynet blocked because of them is listed at ${advsettingsmenunum}.5 item (7).${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo -e "${InvGreen} ${CClear}"
 
@@ -4313,31 +4295,27 @@ vadvancedgeneral()
     clear
     echo -en "${InvGreen} ${InvDkGray}${CWhite} "; padright "${advsettingsmenunum}.6 Advanced Settings - General / Script Behavior" 136; echo -e "${CClear}"
     echo -e "${InvGreen} ${CClear}"
-    echo -e "${InvGreen} ${CClear} Controls the main loop's own cadence, log size and location, autostart, IOCMON's self-update schedule/track, the optional router web${CClear}"
-    echo -e "${InvGreen} ${CClear} interface tab and the Kairos/Astraea integration, which uses each add-on only while its script passes the author's release signature${CClear}"
-    echo -e "${InvGreen} ${CClear} check (a fork or changed copy is ignored and alerted) - not specific to any one detection watch.${CClear}"
+    echo -e "${InvGreen} ${CClear} Controls the main loop's own cadence, log size and location, autostart, IOCMON's self-update schedule/track and the optional router${CClear}"
+    echo -e "${InvGreen} ${CClear} web interface tab - not specific to any one detection watch.${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo -e "${InvGreen} ${CClear}"
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 1)${CClear} : "; padright "Main loop / detection refresh interval, in seconds" 68; echo -e ": ${CGreen}$timerloop${CClear}"
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 2)${CClear} : "; padright "Rows before each log is rotated to .1 and .2 (0 = never)" 68; echo -e ": ${CGreen}$logsize${CClear}"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(1)${CClear} : "; padright "Main loop / detection refresh interval, in seconds" 68; echo -e ": ${CGreen}$timerloop${CClear}"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(2)${CClear} : "; padright "Rows before each log is rotated to .1 and .2 (0 = never)" 68; echo -e ": ${CGreen}$logsize${CClear}"
     logloconly=0; [ -n "$extdrivelabel" ] && logloconly=1
-    menurow "( 3)" "IOCMON Activity Log folder location" "${CGreen}${logfilepath:-$jffslogfile}${CClear}" 68 "$logloconly"
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 4)${CClear} : "; padright "Launch IOCMON automatically in the background after a reboot" 68; echo -e ": $(booleantoyesno "$autostart")"
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 5)${CClear} : "; padright "Check for IOCMON script updates on a daily schedule" 68; echo -e ": $(booleantoyesno "$schedule")"
-    menurow "( 6)" "  Time of day for that update check (24-hour clock)" "${CGreen}$(printf '%02d' "$schedulehrs"):$(printf '%02d' "$schedulemin")${CClear}" 68 "$schedule"
-    menurow "( 7)" "Automatically install IOCMON script updates when found" "$(booleantoyesno "$updateiocm")" 68 "$schedule"
+    menurow "(3)" "IOCMON Activity Log folder location" "${CGreen}${logfilepath:-$jffslogfile}${CClear}" 68 "$logloconly"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(4)${CClear} : "; padright "Launch IOCMON automatically in the background after a reboot" 68; echo -e ": $(booleantoyesno "$autostart")"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(5)${CClear} : "; padright "Check for IOCMON script updates on a daily schedule" 68; echo -e ": $(booleantoyesno "$schedule")"
+    menurow "(6)" "  Time of day for that update check (24-hour clock)" "${CGreen}$(printf '%02d' "$schedulehrs"):$(printf '%02d' "$schedulemin")${CClear}" 68 "$schedule"
+    menurow "(7)" "Automatically install IOCMON script updates when found" "$(booleantoyesno "$updateiocm")" 68 "$schedule"
     if [ "$track" = "0" ]; then trackdisp="Stable"; tracklabel="STABLE"; else trackdisp="Beta"; tracklabel="BETA"; fi
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 8)${CClear} : "; padright "Update track" 68; echo -e ": ${CGreen}${trackdisp}${CClear}"
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 9)${CClear} : "; padright "Router web interface tab (Addons > IOCMON)" 68; echo -e ": $(booleantoyesno "$enablewebui")"
-    [ "$enableaddonintegration" = "1" ] && addoncheckall
-    menurow "(10)" "Kairos/Astraea integration (signature-checked)" "$(booleantoyesno "$enableaddonintegration")" 68
-    menurow "  |-" "  Signature check: Kairos | Astraea" "$(addonstatus kairos) | $(addonstatus astraea)" 68 "$enableaddonintegration"
-    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}  | ${CClear}"
-    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( e)${CClear} : Return to Advanced Settings${CClear}"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(8)${CClear} : "; padright "Update track" 68; echo -e ": ${CGreen}${trackdisp}${CClear}"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(9)${CClear} : "; padright "Router web interface tab (Addons > IOCMON)" 68; echo -e ": $(booleantoyesno "$enablewebui")"
+    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite} | ${CClear}"
+    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(e)${CClear} : Return to Advanced Settings${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo ""
-    read -p "Please select? (1-10, e=Exit): " sel
+    read -p "Please select? (1-9, e=Exit): " sel
     case "$sel" in
       1) echo -e "Current: ${CGreen}${timerloop}${CClear}"
          read -p "New main loop interval in seconds (>=5, blank to keep current): " val
@@ -4359,7 +4337,6 @@ vadvancedgeneral()
       7) [ "$schedule" -eq 1 ] && togglesetting updateiocm ;;
       8) togglesetting track ;;
       9) vwebuitoggle ;;
-      10) togglesetting enableaddonintegration ;;
       [Ee]) break ;;
       [Ee]!) exitallmenus=1; break ;;
       *) ;;
@@ -6053,7 +6030,7 @@ vskynetblocked()
   [ "$1" = "dash" ] && backto="the IOCMON main screen"
   while true; do
     clear
-    echo -en "${InvGreen} ${InvDkGray}${CWhite} "; padright "${advsettingsmenunum}.5.6 Recently Blocked by IOCMON's Lists" 136; echo -e "${CClear}"
+    echo -en "${InvGreen} ${InvDkGray}${CWhite} "; padright "${advsettingsmenunum}.5.7 Recently Blocked by IOCMON's Lists" 136; echo -e "${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} Connections Skynet blocked in the last 7 days because the address is on one of IOCMON's threat lists, newest first. If a site you trust${CClear}"
     echo -e "${InvGreen} ${CClear} stopped working, choose its number to mark it Allowed for 1 day, 7 days or always; it works again straight away.${CClear}"
@@ -6064,7 +6041,7 @@ vskynetblocked()
     if ! skynetinstalled; then
       echo -e "${InvGreen} ${CClear} ${CYellow}Skynet was not found, so this functionality is disabled.${CClear}"
     elif [ "$enableskynetimport" -ne 1 ]; then
-      echo -e "${InvGreen} ${CClear} ${CYellow}Skynet Firewall Import Integration is off, so nothing is blocked by IOCMON's lists. Turn it on at ${advsettingsmenunum}.5 item (5), item (1).${CClear}"
+      echo -e "${InvGreen} ${CClear} ${CYellow}Skynet Firewall Import Integration is off, so nothing is blocked by IOCMON's lists. Turn it on at ${advsettingsmenunum}.5 item (6), item (1).${CClear}"
     else
       skyon=1
       skynetblockedrows "$rows"
@@ -6730,7 +6707,7 @@ emailalertbody()
 
 sendmessage()
 {
-  local success="$1" kind="$2" indicator="$3" source="$4" detail="$5" repip="$6" inteltarget="$7"
+  local success="$1" kind="$2" indicator="$3" source="$4" detail="$5" repip="$6"
 
   [ "$enablealertemail" = "1" ] || return
 
@@ -6777,7 +6754,6 @@ sendmessage()
         emailalertbody "$kind" "$indicator" "$source" "$detail"
       fi
       [ -n "$repip" ] && reputationemailblock "$repip" "$kind"
-      [ -n "$inteltarget" ] && astraeaemailblock "$inteltarget"
     } > "$tmpEMailBodyFile"
 
     _SendEMailNotification_ "IOCMON v$version" "$emailSubject" "$tmpEMailBodyFile" "$emailBodyTitle"
@@ -6812,15 +6788,13 @@ sendbatchmessage()
     {
       printf "<b>Date/Time:</b> %s\n\n" "$(date +'%b %d %Y %X')"
       emailrow "" "IOCMON detected $count separate security events during a single scan cycle. Rather than send $count separate emails, they are grouped below."
-      local i=0 bkind bindicator bsource bdetail brepip bintel
-      while IFS="$tab" read -r bkind bindicator bsource bdetail brepip bintel; do
+      local i=0 bkind bindicator bsource bdetail brepip brest
+      while IFS="$tab" read -r bkind bindicator bsource bdetail brepip brest; do
         [ "$brepip" = "-" ] && brepip=""
-        [ "$bintel" = "-" ] && bintel=""
         i=$((i+1))
         printf "\n<b>Event %d of %d (%s)</b>\n" "$i" "$count" "$bkind"
         emailalertbody "$bkind" "$bindicator" "$bsource" "$bdetail"
         [ -n "$brepip" ] && reputationemailblock "$brepip" "$bkind"
-        [ -n "$bintel" ] && astraeaemailblock "$bintel"
       done < "$batchfile"
       printf "\n"
       emailrow "" "Please review each item above."
@@ -6870,7 +6844,6 @@ summarytitle()
     dns:*) echo "Lookup of a domain on a threat list" ;;
     auth:*) echo "Repeated failed logins to the router" ;;
     fsintegrity:iocmon-signature|fsintegrity:iocmon-unsigned) echo "IOCMON's own files failed their signature check" ;;
-    fsintegrity:addon-signature) echo "An add-on failed its author's signature check" ;;
     fsintegrity:ssh-directory-change) echo "An SSH key or SSH setting changed" ;;
     fsintegrity:startup-script-*|fsintegrity:router-config-*) echo "A router startup or configuration file changed" ;;
     fsintegrity:new-executable) echo "A new program file appeared" ;;
@@ -6896,14 +6869,13 @@ summaryadvice()
     dns:*) echo "Popular sites such as GitHub are sometimes listed because malware was once hosted there. If you trust the site, mark it Allowed; otherwise check the device." ;;
     auth:*) echo "If you don't need SSH or the router's web page reachable from the internet, turn off that WAN access under the router's Administration - System settings." ;;
     fsintegrity:iocmon-signature|fsintegrity:iocmon-unsigned) echo "Reinstall IOCMON from its official page." ;;
-    fsintegrity:addon-signature) echo "It may be a modified copy. Reinstall the add-on from its official source." ;;
     fsintegrity:ssh-directory-change) echo "If you didn't add an SSH key yourself, remove it and change the router's password." ;;
     fsintegrity:startup-script-*|fsintegrity:router-config-*|fsintegrity:new-executable|fsintegrity:permission-escalation) echo "If you didn't just install or update an add-on, look at this file." ;;
     fsintegrity:etc-critical-*) echo "If you didn't change router accounts, passwords or certificates, look into this file." ;;
     fsintegrity:*) echo "Remove the add-on or script that installed it. If you don't know where it came from, consider a factory reset." ;;
     nvram:*) echo "If you didn't change it, check the router's settings (for example its DNS servers)." ;;
     cron:*) echo "If you didn't just install an add-on, check what this task runs." ;;
-    firewall:*|*:nat-rule) echo "If you didn't add it, remove it, and consider turning UPnP off." ;;
+    firewall:*|*:nat-rule) echo "If you didn't add it, remove it, and consider turning UPnP off. If it is a UPnP rule for a device you trust, such as a game console, add it to the UPnP exceptions (Configuration Menu ${advsettingsmenunum}.5, item 5)." ;;
     simulated:*) echo "This was a test started from IOCMON. Nothing to do." ;;
     *) echo "Review this event in IOCMON's IoC Detections log." ;;
   esac
@@ -7008,16 +6980,16 @@ dailysummarysend()
 
 queueemailalert()
 {
-  local kind="$1" indicator="$2" source="$3" detail="$4" repip="$5" inteltarget="$6"
+  local kind="$1" indicator="$2" source="$3" detail="$4" repip="$5"
 
   resolvestateroot
   if [ -z "$stateroot" ]; then
-    sendmessage 1 "$kind" "$indicator" "$source" "$detail" "" "$inteltarget"
+    sendmessage 1 "$kind" "$indicator" "$source" "$detail"
     return
   fi
 
   mkdir -m 755 -p "$stateroot"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$indicator" "$source" "$detail" "${repip:--}" "${inteltarget:--}" >> "$stateroot/email_batch.pending"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$kind" "$indicator" "$source" "$detail" "${repip:--}" >> "$stateroot/email_batch.pending"
 }
 
 flushemailbatch()
@@ -7040,11 +7012,10 @@ flushemailbatch()
   count="$(wc -l < "$sendfile" | tr -d ' ')"
 
   if [ "$count" -le 1 ]; then
-    local kind indicator source detail repip inteltarget
-    IFS="$tab" read -r kind indicator source detail repip inteltarget < "$sendfile"
+    local kind indicator source detail repip rest
+    IFS="$tab" read -r kind indicator source detail repip rest < "$sendfile"
     [ "$repip" = "-" ] && repip=""
-    [ "$inteltarget" = "-" ] && inteltarget=""
-    sendmessage 1 "$kind" "$indicator" "$source" "$detail" "$repip" "$inteltarget"
+    sendmessage 1 "$kind" "$indicator" "$source" "$detail" "$repip"
   else
     sendbatchmessage "$sendfile" "$count"
   fi
@@ -7399,546 +7370,6 @@ EOF
   emaildivider
 }
 
-# ===== Kairos/Astraea integration: begin (hooks listed in CLAUDE.md round 158) =====
-
-# -------------------------------------------------------------------------------------------------------------------------
-# addonopenssl prints an OpenSSL that can check Ed25519 signatures (pkeyutl -rawin, OpenSSL 3)
-
-addonopenssl()
-{
-  local b
-  for b in $addonopensslpaths; do
-    [ -x "$b" ] && "$b" pkeyutl -help 2>&1 | grep -q -- '-rawin' && { echo "$b"; return 0; }
-  done
-  return 1
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# addonsigverify $1=script $2=signature returns 0 valid, 1 not valid, 2 no OpenSSL 3, 3 no signature file, with the reason in addonsigerr
-
-addonsigverify()
-{
-  local p="/tmp/iocmon_addonsig.pub.$$" g="/tmp/iocmon_addonsig.bin.$$" rc=1
-  addonsigerr=""
-  [ -s "$2" ] || { addonsigerr="no signature file ($2)"; return 3; }
-  [ -n "$addonossl" ] || addonossl="$(addonopenssl)" || { addonsigerr="no OpenSSL 3 on this router can check signatures (fix: opkg install openssl-util)"; return 2; }
-  printf '%s\n' "-----BEGIN PUBLIC KEY-----" "$addonsignkey" "-----END PUBLIC KEY-----" > "$p"
-  if ! "$addonossl" base64 -d -A -in "$2" -out "$g" 2>/dev/null || [ "$(wc -c < "$g" 2>/dev/null | tr -d ' ')" != "64" ]; then
-    addonsigerr="$2 is not a valid signature file (damaged or the wrong file)"
-  elif "$addonossl" pkeyutl -verify -pubin -inkey "$p" -rawin -in "$1" -sigfile "$g" >/dev/null 2>&1; then
-    rc=0
-  else
-    addonsigerr="the signature does not match: the script was changed after signing, or was not signed with the original author's release key"
-  fi
-  rm -f "$p" "$g"
-  return $rc
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# addonslhawk $1=bits|arith prints an SLH-DSA-SHA2-128s verifier in awk, from Kairos 1.1.1 (Copyright (C) 2026 Steve Mason; SPDX-License-Identifier: MIT; see LICENSE-THIRD-PARTY)
-
-addonslhawk()
-{
-  if [ "$1" = bits ]; then cat <<'SLHOPS'
-function bxor(a, b) { return xor(a, b) }
-function band(a, b) { return and(a, b) }
-function bor(a, b) { return or(a, b) }
-function bnot32(a) { return 4294967295 - a }
-function shr(a, n) { return rshift(a, n) }
-function shl32(a, n) { return and(lshift(a, n), 4294967295) }
-SLHOPS
-  else cat <<'SLHOPS'
-function bt(   i, j, x, y, k, r, s, t) { for (i = 0; i < 256; i++) for (j = 0; j < 256; j++) { x = i; y = j; r = 0; s = 0; t = 1
-    for (k = 0; k < 8; k++) { if (x % 2 != y % 2) r += t; if (x % 2 == 1 && y % 2 == 1) s += t; x = int(x / 2); y = int(y / 2); t *= 2 }
-    XT[i * 256 + j] = r; AT[i * 256 + j] = s } BTOK = 1 }
-function bxor(a, b,   r, m, i) { if (!BTOK) bt(); r = 0; m = 1; for (i = 0; i < 4; i++) { r += XT[(a % 256) * 256 + (b % 256)] * m; a = int(a / 256); b = int(b / 256); m *= 256 } return r }
-function band(a, b,   r, m, i) { if (!BTOK) bt(); r = 0; m = 1; for (i = 0; i < 4; i++) { r += AT[(a % 256) * 256 + (b % 256)] * m; a = int(a / 256); b = int(b / 256); m *= 256 } return r }
-function bor(a, b) { return bxor(a, b) + band(a, b) }
-function bnot32(a) { return 4294967295 - a }
-function shr(a, n) { return int(a / (2 ^ n)) }
-function shl32(a, n) { return (a * (2 ^ n)) % 4294967296 }
-SLHOPS
-  fi
-  cat <<'SLHCORE'
-function hinit(   i, c) { HX = "0123456789abcdef"; for (i = 0; i < 16; i++) { c = substr(HX, i + 1, 1); HV[c] = i; HV[toupper(c)] = i }
-  split("1116352408 1899447441 3049323471 3921009573 961987163 1508970993 2453635748 2870763221 3624381080 310598401 607225278 1426881987 1925078388 2162078206 2614888103 3248222580 3835390401 4022224774 264347078 604807628 770255983 1249150122 1555081692 1996064986 2554220882 2821834349 2952996808 3210313671 3336571891 3584528711 113926993 338241895 666307205 773529912 1294757372 1396182291 1695183700 1986661051 2177026350 2456956037 2730485921 2820302411 3259730800 3345764771 3516065817 3600352804 4094571909 275423344 430227734 506948616 659060556 883997877 958139571 1322822218 1537002063 1747873779 1955562222 2024104815 2227730452 2361852424 2428436474 2756734187 3204031479 3329325298", KK, " ")
-  split("1779033703 3144134277 1013904242 2773480762 1359893119 2600822924 528734635 1541459225", IV0, " ") }
-function w2h(v) { return sprintf("%04x%04x", int(v / 65536), v % 65536) }
-function h2w(s) { return ((((((HV[substr(s,1,1)] * 16 + HV[substr(s,2,1)]) * 16 + HV[substr(s,3,1)]) * 16 + HV[substr(s,4,1)]) * 16 + HV[substr(s,5,1)]) * 16 + HV[substr(s,6,1)]) * 16 + HV[substr(s,7,1)]) * 16 + HV[substr(s,8,1)] }
-function rotr(x, n) { return bor(shr(x, n), shl32(x, 32 - n)) }
-function compress(blk,   i, t, a, b, c, d, e, f, g, h, s0, s1, ch, mj, t1, t2) {
-  for (i = 0; i < 16; i++) W[i] = h2w(substr(blk, i * 8 + 1, 8))
-  for (i = 16; i < 64; i++) {
-    s0 = bxor(bxor(rotr(W[i-15], 7), rotr(W[i-15], 18)), shr(W[i-15], 3))
-    s1 = bxor(bxor(rotr(W[i-2], 17), rotr(W[i-2], 19)), shr(W[i-2], 10))
-    W[i] = (W[i-16] + s0 + W[i-7] + s1) % 4294967296 }
-  a = ST1; b = ST2; c = ST3; d = ST4; e = ST5; f = ST6; g = ST7; h = ST8
-  for (i = 0; i < 64; i++) {
-    s1 = bxor(bxor(rotr(e, 6), rotr(e, 11)), rotr(e, 25))
-    ch = bxor(band(e, f), band(bnot32(e), g))
-    t1 = (h + s1 + ch + KK[i + 1] + W[i]) % 4294967296
-    s0 = bxor(bxor(rotr(a, 2), rotr(a, 13)), rotr(a, 22))
-    mj = bxor(bxor(band(a, b), band(a, c)), band(b, c))
-    t2 = (s0 + mj) % 4294967296
-    h = g; g = f; f = e; e = (d + t1) % 4294967296; d = c; c = b; b = a; a = (t1 + t2) % 4294967296 }
-  ST1 = (ST1 + a) % 4294967296; ST2 = (ST2 + b) % 4294967296; ST3 = (ST3 + c) % 4294967296; ST4 = (ST4 + d) % 4294967296
-  ST5 = (ST5 + e) % 4294967296; ST6 = (ST6 + f) % 4294967296; ST7 = (ST7 + g) % 4294967296; ST8 = (ST8 + h) % 4294967296 }
-function stset(s) { ST1 = h2w(substr(s,1,8)); ST2 = h2w(substr(s,9,8)); ST3 = h2w(substr(s,17,8)); ST4 = h2w(substr(s,25,8)); ST5 = h2w(substr(s,33,8)); ST6 = h2w(substr(s,41,8)); ST7 = h2w(substr(s,49,8)); ST8 = h2w(substr(s,57,8)) }
-function stget() { return w2h(ST1) w2h(ST2) w2h(ST3) w2h(ST4) w2h(ST5) w2h(ST6) w2h(ST7) w2h(ST8) }
-function sha2(x, st, pre,   n, bits, i, pad) {
-  stset(st); n = length(x) / 2; bits = (n + pre) * 8
-  pad = x "80"; while ((length(pad) / 2) % 64 != 56) pad = pad "00"
-  pad = pad w2h(int(bits / 4294967296)) w2h(bits % 4294967296)
-  for (i = 1; i <= length(pad); i += 128) compress(substr(pad, i, 128))
-  return stget() }
-function sha(x) { return sha2(x, IVH, 0) }
-function z(n,   s) { s = ""; while (n-- > 0) s = s "0"; return s }
-function th(ad, m) { return substr(sha2(ad m, MID, 64), 1, 32) }
-function b1(v) { return sprintf("%02x", v) }
-function b4(v) { return w2h(v) }
-function adc(lay, tr, typ, kp, w2, w3) { return b1(lay) tr b1(typ) b4(kp) b4(w2) b4(w3) }
-function trhex(hi, lo,   l32) { l32 = (hi % 32) * 134217728 + lo; return w2h(int(hi / 32)) w2h(l32) }
-function bin2int(s,   i, v) { v = 0; for (i = 1; i <= length(s); i++) v = v * 2 + substr(s, i, 1); return v }
-function hex2bin(s,   i, o, v, j, t) { o = ""; for (i = 1; i <= length(s); i++) { v = HV[substr(s, i, 1)]; t = ""; for (j = 0; j < 4; j++) { t = (v % 2) t; v = int(v / 2) } o = o t } return o }
-function hexint(s,   i, v) { v = 0; for (i = 1; i <= length(s); i++) v = v * 16 + HV[substr(s, i, 1)]; return v }
-function wotspk(sig, msg, lay, tr, kp,   i, cs, dg, c, x, j, tmp, d) {
-  cs = 0; for (i = 1; i <= 32; i++) cs += 15 - HV[substr(msg, i, 1)]
-  cs = cs * 16; dg = msg substr(sprintf("%04x", cs), 1, 3)
-  tmp = ""
-  for (i = 0; i < 35; i++) { d = HV[substr(dg, i + 1, 1)]; x = substr(sig, i * 32 + 1, 32)
-    for (j = d; j < 15; j++) x = th(adc(lay, tr, 0, kp, i, j), x)
-    tmp = tmp x }
-  return th(adc(lay, tr, 1, kp, 0, 0), tmp) }
-function xmsspk(idx, sx, msg, lay, tr,   node, auth, j, ti) {
-  node = wotspk(substr(sx, 1, 35 * 32), msg, lay, tr, idx); auth = substr(sx, 35 * 32 + 1)
-  ti = idx
-  for (j = 0; j < 9; j++) {
-    if (int(idx / (2 ^ j)) % 2 == 0) { ti = int(ti / 2); node = th(adc(lay, tr, 2, 0, j + 1, ti), node substr(auth, j * 32 + 1, 32)) }
-    else { ti = int((ti - 1) / 2); node = th(adc(lay, tr, 2, 0, j + 1, ti), substr(auth, j * 32 + 1, 32) node) } }
-  return node }
-function forspk(sf, md, tr, kp,   i, idx, sk, auth, node, j, ti, roots, bits) {
-  roots = ""; bits = hex2bin(md)
-  for (i = 0; i < 14; i++) {
-    idx = bin2int(substr(bits, i * 12 + 1, 12))
-    sk = substr(sf, i * 13 * 32 + 1, 32); auth = substr(sf, i * 13 * 32 + 33, 12 * 32)
-    ti = i * 4096 + idx; node = th(adc(0, tr, 3, kp, 0, ti), sk)
-    for (j = 0; j < 12; j++) {
-      if (int(idx / (2 ^ j)) % 2 == 0) { ti = int(ti / 2); node = th(adc(0, tr, 3, kp, j + 1, ti), node substr(auth, j * 32 + 1, 32)) }
-      else { ti = int((ti - 1) / 2); node = th(adc(0, tr, 3, kp, j + 1, ti), substr(auth, j * 32 + 1, 32) node) } }
-    roots = roots node }
-  return th(adc(0, tr, 4, kp, 0, 0), roots) }
-function hx2(v) { return substr("0123456789abcdef", int(v / 16) + 1, 1) substr("0123456789abcdef", v % 16 + 1, 1) }
-function b64h(s,   i, n, c, v, b, p, o) { o = ""; n = length(s); v = 0; b = 0
-  for (i = 1; i <= n; i++) { c = substr(s, i, 1); if (c == "=") break
-    if (!(c in B6T)) return "x"
-    v = v * 64 + B6T[c]; b += 6
-    if (b >= 8) { b -= 8; p = 2 ^ b; o = o hx2(int(v / p)); v = v % p } }
-  return o }
-function txth(s,   i, o) { o = ""; for (i = 1; i <= length(s); i++) { if (!(substr(s, i, 1) in CHT)) return "x"; o = o hx2(CHT[substr(s, i, 1)]) } return o }
-BEGIN { for (i = 0; i < 64; i++) B6T[substr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", i + 1, 1)] = i
-  for (i = 33; i < 127; i++) CHT[sprintf("%c", i)] = i
-  hinit(); IVH = ""; for (i = 1; i <= 8; i++) IVH = IVH w2h(IV0[i]) }
-$1 == "P" { PK = tolower($2) } $1 == "S" { SG = tolower($2) } $1 == "M" { MS = tolower($2) }
-$1 == "B" { SG = b64h($2) } $1 == "T" { MS = txth($2) "0a" }
-END {
-  if (length(PK) != 64 || length(SG) != 15712 || PK ~ /[^0-9a-f]/ || SG ~ /[^0-9a-f]/ || MS ~ /[^0-9a-f]/) { print "bad"; exit }
-  seed = substr(PK, 1, 32); root = substr(PK, 33, 32)
-  stset(IVH); compress(seed z(96)); MID = stget()
-  R = substr(SG, 1, 32); sf = substr(SG, 33, 14 * 13 * 32); sht = substr(SG, 33 + 14 * 13 * 32)
-  mp = "0000" MS
-  inner = sha(R seed root mp)
-  dg = substr(sha(R seed inner "00000000") sha(R seed inner "00000001"), 1, 60)
-  md = substr(dg, 1, 42)
-  tb = substr(hex2bin(substr(dg, 43, 14)), 3); hi = bin2int(substr(tb, 1, 27)); lo = bin2int(substr(tb, 28, 27))
-  leaf = hexint(substr(dg, 57, 4)) % 512
-  node = forspk(sf, md, trhex(hi, lo), leaf)
-  for (j = 0; j < 7; j++) {
-    node = xmsspk(leaf, substr(sht, j * 44 * 32 + 1, 44 * 32), node, j, trhex(hi, lo))
-    leaf = lo % 512; lo = (hi % 512) * 262144 + int(lo / 512); hi = int(hi / 512) }
-  print (node == root ? "ok" : "bad") }
-SLHCORE
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# addonpqverify $1=script $2=.sig2 returns 0 valid, 1 not valid, 2 not checked, 3 no file: the SLH-DSA signature over the script's SHA-256 line, reason in addonsigerr
-
-addonpqverify()
-{
-  local d="/tmp/iocmon_addonpq.$$" h b c g w=arith r=2 pem
-  addonsigerr=""
-  [ -s "$2" ] || { addonsigerr="no post-quantum signature file ($2)"; return 3; }
-  h="$(sha256sum "$1" 2>/dev/null | cut -c1-64)"
-  case "$h" in ????????????????????????????????????????????????????????????????) ;; *) h="$("${addonossl:-openssl}" dgst -sha256 -r "$1" 2>/dev/null | cut -c1-64)" ;; esac
-  case "$h" in *[!0-9a-f]*|"") addonsigerr="could not hash $1"; return 2 ;; esac
-  rm -rf "$d"
-  mkdir -p "$d" || { addonsigerr="could not create $d"; return 2; }
-  tr -d '\r\n ' < "$2" > "$d/s.b64"
-  if [ "$(wc -c < "$d/s.b64" | tr -d ' ')" != "10476" ] || grep -q '[^A-Za-z0-9+/=]' "$d/s.b64"; then
-    rm -rf "$d"; addonsigerr="$2 is not a valid post-quantum signature file (damaged or the wrong file)"; return 1
-  fi
-  c="$h $(md5sum < "$d/s.b64" | cut -c1-32) $addonpqkey"
-  if grep -qx "ok $c" "$addonpqkeep" 2>/dev/null; then rm -rf "$d"; return 0; fi
-  echo "$h" > "$d/m"; echo "0$h" > "$d/n"
-  pem="$addonpqpem"
-  printf '%s\n' "-----BEGIN PUBLIC KEY-----" "$(printf '%s' "$pem" | cut -c1-64)" "$(printf '%s' "$pem" | cut -c65-)" "-----END PUBLIC KEY-----" > "$d/k"
-  for b in $addonopensslpaths; do
-    [ -x "$b" ] && "$b" list -signature-algorithms 2>/dev/null | grep -qi 'SLH-DSA-SHA2-128s' || continue
-    "$b" base64 -d -A -in "$d/s.b64" -out "$d/s" 2>/dev/null && [ "$(wc -c < "$d/s" | tr -d ' ')" = "7856" ] &&
-      "$b" pkeyutl -verify -pubin -inkey "$d/k" -rawin -in "$d/m" -sigfile "$d/s" >/dev/null 2>&1 &&
-      ! "$b" pkeyutl -verify -pubin -inkey "$d/k" -rawin -in "$d/n" -sigfile "$d/s" >/dev/null 2>&1 && r=0
-    break
-  done
-  if [ "$r" != "0" ]; then
-    awk 'BEGIN { if (xor(5, 3) == 6 && and(6, 3) == 2 && xor(4294967295, 1) == 4294967294 && and(lshift(2147483649, 1), 4294967295) == 2 && rshift(4294967295, 31) == 1 && or(2147483648, 1) == 2147483649) exit 0; exit 1 }' 2>/dev/null && w=bits
-    addonslhawk "$w" > "$d/v.awk"
-    g="$( { printf 'B %s\n' "$(cat "$d/s.b64")"; printf 'T %s\n' "$h"; printf 'P %s\n' "$addonpqkey"; } | awk -f "$d/v.awk" 2>/dev/null)"
-    case "$g" in ok) r=0 ;; bad) r=1 ;; *) r=2 ;; esac
-  fi
-  case "$r" in
-    0) [ -d "${addonpqkeep%/*}" ] && { tail -n 9 "$addonpqkeep" 2>/dev/null; echo "ok $c"; } > "$d/keep" && mv -f "$d/keep" "$addonpqkeep" ;;
-    1) addonsigerr="the post-quantum signature does not match: the script was changed after signing, or was not signed with the original author's release key" ;;
-    *) addonsigerr="the post-quantum signature check could not run (awk failed)" ;;
-  esac
-  rm -rf "$d"
-  return "$r"
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# addonsigsave $1=name $2=hash $3=result $4=reason replaces that add-on's line in the signature state file ($3 empty removes it)
-
-addonsigsave()
-{
-  { grep -v "^$1|" "$addonsigstate" 2>/dev/null; [ -n "$3" ] && printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "$4"; } > "$addonsigstate.$$"
-  mv -f "$addonsigstate.$$" "$addonsigstate"
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# addonverifyboth $1=script returns 0 when its .sig (Ed25519) and .sig2 (SLH-DSA) both match, else 1 bad, 2 no OpenSSL 3, 3 no .sig, 4 no .sig2, 5 .sig2 not checked
-
-addonverifyboth()
-{
-  addonsigverify "$1" "$1.sig" || return $?
-  addonpqverify "$1" "$1.sig2"
-  case "$?" in 0) return 0 ;; 1) return 1 ;; 3) return 4 ;; *) return 5 ;; esac
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# addoncheck $1=kairos|astraea [$2=cycle] verifies the installed script against its .sig and .sig2 once per change, logging and alerting when that changes
-
-addoncheck()
-{
-  local name="$1" script label sig h h2 rec oldh oldr r rc ver
-  case "$name" in
-    kairos) script="$kairosscript"; label="Kairos" ;;
-    astraea) script="$astraeascript"; label="Astraea" ;;
-    *) return 1 ;;
-  esac
-  sig="$script.sig"
-  if [ ! -f "$script" ]; then
-    grep -q "^$name|" "$addonsigstate" 2>/dev/null && addonsigsave "$name"
-    return 1
-  fi
-  h="$(cat "$script" "$sig" "$sig"2 2>/dev/null | md5sum | cut -d' ' -f1)"
-  rec="$(grep "^$name|" "$addonsigstate" 2>/dev/null | tail -n 1)"
-  oldh="$(echo "$rec" | cut -d'|' -f2)"; oldr="$(echo "$rec" | cut -d'|' -f3)"
-  if [ -n "$rec" ] && [ "$oldh" = "$h" ] && { [ "$2" != "cycle" ] || { [ "$oldr" != "noossl" ] && [ "$oldr" != "unchecked" ]; }; }; then
-    [ "$oldr" = "ok" ]; return
-  fi
-  addonverifyboth "$script"; rc=$?
-  if [ "$rc" -eq 1 ]; then
-    sleep 5
-    h2="$(cat "$script" "$sig" "$sig"2 2>/dev/null | md5sum | cut -d' ' -f1)"
-    [ "$h2" = "$h" ] || return 1
-    addonverifyboth "$script"; rc=$?
-  fi
-  case "$rc" in 0) r="ok" ;; 1) r="bad" ;; 2) r="noossl" ;; 3) r="nosig" ;; 4) r="nosig2" ;; *) r="unchecked" ;; esac
-  addonsigsave "$name" "$h" "$r" "$addonsigerr"
-  [ "$oldh" = "$h" ] && [ "$oldr" = "$r" ] && { [ "$r" = "ok" ]; return; }
-  ver="$(sed -n 's/^version=\([0-9][0-9.]*\)$/\1/p' "$script" 2>/dev/null | head -n 1)"
-  case "$r" in
-    ok) echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: $label ${ver:+v$ver }at $script passed its release signature checks (Ed25519 and SLH-DSA post-quantum) - $label integration is in use." >> "$logfile" ;;
-    bad) printf '%s %s IOCMON[%s] - WARNING: %s\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "Possible compromised or forked version of $label found at $script and ignored: $addonsigerr. Reinstall $name.sh, $name.sh.sig and $name.sh.sig2 from the original release." >> "$logfile"
-         raisealert "fsintegrity" "$script" "addon-signature" "$label script failed its release signature check (possible compromised or forked version) - $label integration ignored" "$script-$h" ;;
-    nosig) echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: $label at $script has no signature file ($sig), so it can't be verified as the original release (possible fork or unsigned copy) - $label integration ignored. Reinstall $name.sh, $name.sh.sig and $name.sh.sig2 from the original release." >> "$logfile" ;;
-    nosig2) echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: $label at $script has no post-quantum signature file (${sig}2), so it can't be fully verified as the original release - $label integration ignored until it is there. $label fetches a missing one by itself, or reinstall $name.sh, $name.sh.sig and $name.sh.sig2." >> "$logfile" ;;
-    unchecked) printf '%s %s IOCMON[%s] - WARNING: %s\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "$label integration ignored for now: $addonsigerr. It is tried again next cycle." >> "$logfile" ;;
-    noossl) echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: $label integration ignored: no OpenSSL 3 on this router can check its release signature. Fix: opkg install openssl-util" >> "$logfile" ;;
-  esac
-  [ "$r" = "ok" ]
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# addonok $1=kairos|astraea succeeds only while the integration is on and that add-on's script is verified as the original release
-
-addonok()
-{
-  [ "${enableaddonintegration:-1}" = "1" ] || return 1
-  addoncheck "$1"
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# addoncheckall re-checks both add-ons once per main-loop cycle, so a changed script or a newly installed OpenSSL 3 is picked up
-
-addoncheckall()
-{
-  [ "${enableaddonintegration:-1}" = "1" ] || return 0
-  addoncheck kairos cycle
-  addoncheck astraea cycle
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# addonstatus $1=kairos|astraea prints that add-on's last signature check result in words, coloured
-
-addonstatus()
-{
-  local s r
-  case "$1" in kairos) s="$kairosscript" ;; *) s="$astraeascript" ;; esac
-  [ -f "$s" ] || { echo -e "${CDkGray}not installed${CClear}"; return; }
-  r="$(grep "^$1|" "$addonsigstate" 2>/dev/null | tail -n 1 | cut -d'|' -f3)"
-  case "$r" in
-    ok) echo -e "${CGreen}verified${CClear}" ;;
-    bad) echo -e "${CRed}NOT the original - ignored${CClear}" ;;
-    nosig) echo -e "${CYellow}no .sig file - ignored${CClear}" ;;
-    nosig2) echo -e "${CYellow}no .sig2 file - ignored${CClear}" ;;
-    unchecked) echo -e "${CYellow}not checked yet - ignored${CClear}" ;;
-    noossl) echo -e "${CYellow}no OpenSSL 3 - ignored${CClear}" ;;
-    *) echo -e "${CDkGray}not checked yet${CClear}" ;;
-  esac
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# astraeatarget $1=kind $2=indicator prints the name or address Astraea can be asked about, or nothing
-
-astraeatarget()
-{
-  local t
-  case "$1" in
-    dns|conntrack) t="${2#*->}" ;;
-    simulated) t="${2%%/*}" ;;
-    *) return 0 ;;
-  esac
-  case "$t" in *.*|*:*) echo "$t" ;; esac
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# astraeaintel $1=name or address asks Astraea for its verdict (information only), setting inteltag/inteltarget and caching the reason
-
-astraeaintel()
-{
-  local target="$1" out v reason short
-  inteltag=""; inteltarget=""
-  [ -n "$target" ] && addonok astraea >/dev/null 2>&1 || return 0
-  if which timeout >/dev/null 2>&1; then
-    out="$(timeout 10 "$astraeascript" intel "$target" 2>/dev/null)"
-  else
-    out="$("$astraeascript" intel "$target" 2>/dev/null)"
-  fi
-  out="$(echo "$out" | grep '^verdict|' | tail -n 1)"
-  v="$(echo "$out" | cut -d'|' -f2)"
-  case "$v" in clear|confirm|unknown|contained) ;; *) return 0 ;; esac
-  reason="$(echo "$out" | cut -d'|' -f3- | tr '|\t' '//')"
-  short="$reason"
-  [ "${#short}" -gt 100 ] && short="$(printf '%.97s' "$reason")..."
-  inteltarget="$target"
-  inteltag="Astraea $v: ${short:-no detail}"
-  { awk -F'\t' -v t="$target" '$1 != t' "$astraeaintelfile" 2>/dev/null | tail -n 200; printf '%s\t%s\t%s\n' "$target" "$v" "$reason"; } > "$astraeaintelfile.t"
-  mv -f "$astraeaintelfile.t" "$astraeaintelfile"
-  echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: Astraea's verdict on $target (information only): $v - ${reason:-no detail}" >> "$logfile"
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# astraeaemailblock $1=name or address prints Astraea's cached verdict on it as email body lines
-
-astraeaemailblock()
-{
-  local rec v reason
-  [ -n "$1" ] && [ -f "$astraeaintelfile" ] || return 0
-  rec="$(awk -F'\t' -v t="$1" '$1 == t' "$astraeaintelfile" | tail -n 1)"
-  [ -n "$rec" ] || return 0
-  v="$(echo "$rec" | cut -f2)"; reason="$(echo "$rec" | cut -f3)"
-  printf "\n"
-  emailsection "Astraea certificate intel for $1"
-  emailrow "note" "information only - Astraea's view of this site's certificates; it does not change this alert"
-  emailrow "verdict" "$v"
-  emailrow "reason" "${reason:-no detail}"
-  emaildivider
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# selfqfiles prints the Kairos/Astraea files listing the router's own lookups that exist, are not empty and (Kairos) whose add-on is running
-
-selfqfiles()
-{
-  local f
-  for f in $selfqpaths; do
-    [ -s "$f" ] || continue
-    case "$f" in
-      */kairos/*) addonok kairos >/dev/null 2>&1 && kairosactive || continue ;;
-      */astraea/*) addonok astraea >/dev/null 2>&1 || continue ;;
-      *) continue ;;
-    esac
-    echo "$f"
-  done
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# kairosactive succeeds while Kairos runs: its status file written in the last 3 minutes with any time state, or for an older Kairos, kairos_time in nvram
-
-kairosactive()
-{
-  local k v t="" updated=""
-  if [ -f "$kairosstatusfile" ]; then
-    while IFS='=' read -r k v; do
-      case "$k" in
-        time) t="$v" ;;
-        updated) updated="$v" ;;
-      esac
-    done < "$kairosstatusfile"
-    validateint "$updated" 0 || return 1
-    [ $(( $(date +%s) - updated )) -le 180 ] || return 1
-    case "$t" in ''|*[!a-z-]*) return 1 ;; esac
-    return 0
-  fi
-  nvramget kairos_time || return 1
-  case "$nvramval" in booting|synced|degraded) return 0 ;; esac
-  return 1
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# dnslogtimes reads dnsmasq log lines on stdin and prints name|src|epoch for router-sourced queries ($1 = router addresses)
-
-dnslogtimes()
-{
-  set -- "$1" $(date +'%Y %m %d %H %M %S %s')
-  awk -v r=" $(echo $1) " -v Y="$2" -v M="$3" -v D="$4" -v h="$5" -v mi="$6" -v s="$7" -v now="$8" '
-    function dn(y, m, d,   era, yoe, doy, doe) {
-      if (m <= 2) y -= 1
-      era = (y >= 0 ? y : y - 399); era = int(era / 400)
-      yoe = y - era * 400
-      doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
-      doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
-      return era * 146097 + doe - 719468
-    }
-    function hms(t,   a) { if (split(t, a, ":") < 3) return -1; return a[1] * 3600 + a[2] * 60 + int(a[3]) }
-    BEGIN {
-      n = split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", names, " "); for (i = 1; i <= n; i++) mon[names[i]] = i
-      off = dn(Y + 0, M + 0, D + 0) * 86400 + h * 3600 + mi * 60 + s - now
-    }
-    {
-      name = ""; src = ""
-      for (i = 1; i <= NF; i++) {
-        if ($i ~ /^query\[[A-Za-z]+\]$/) name = $(i + 1)
-        if ($i == "from" && (i + 1) <= NF) src = $(i + 1)
-      }
-      if (name == "" || src !~ /^[0-9A-Fa-f.:]+$/) next
-      name = tolower(name); gsub(/[^a-z0-9._-]/, "_", name)
-      a = src; sub(/^::ffff:/, "", a)
-      if (index(r, " " a " ") == 0) next
-      e = 0
-      if (($1 in mon) && $2 ~ /^[0-9]+$/ && (t = hms($3)) >= 0) {
-        y = Y + 0
-        if (mon[$1] > M + 0 || (mon[$1] == M + 0 && $2 + 0 > D + 0)) y--
-        e = dn(y, mon[$1], $2 + 0) * 86400 + t - off
-      } else if ($1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) {
-        t = hms(substr($1, 12, 8)); z = substr($1, 20); sub(/^\.[0-9]+/, "", z)
-        e = dn(substr($1, 1, 4) + 0, substr($1, 6, 2) + 0, substr($1, 9, 2) + 0) * 86400 + t
-        if (z == "Z") e = e
-        else if (z ~ /^[+-][0-9][0-9]:?[0-9][0-9]$/) { gsub(/:/, "", z); e -= (substr(z, 1, 1) == "-" ? -1 : 1) * (substr(z, 2, 2) * 3600 + substr(z, 4, 2) * 60) }
-        else e -= off
-      }
-      print name "|" src "|" e
-    }'
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# selfqmatch $1=name|src|epoch file prints domain|src|tool for router lookups that were Kairos's or Astraea's own, and RECENT if one under 10s old was not
-
-selfqmatch()
-{
-  local tf="$1" files
-  files="$(selfqfiles)"
-  awk -F'|' -v r=" $(routeraddrs | tr '\n' ' ') " -v now="$(date +%s)" -v lo="$dnsselfqfloor" -v tf="$tf" '
-    FILENAME != tf {
-      n = tolower($1); c[n]++; ep[n, c[n]] = $3 + 0; tl[n, c[n]] = (FILENAME ~ /astraea/ ? "Astraea" : "Kairos")
-      next
-    }
-    {
-      a = $2; sub(/^::ffff:/, "", a)
-      if (index(r, " " a " ") == 0) next
-      n = tolower($1); sub(/\.$/, "", n); e = $3 + 0; k = $1 "|" $2; seen[k] = 1; hit = ""
-      for (i = 1; i <= c[n]; i++) {
-        d = ep[n, i]
-        if (e > 0 ? (d - e <= 60 && e - d <= 60) : (d >= lo)) { hit = tl[n, i]; break }
-      }
-      if (hit == "") { bad[k] = 1; if (e > 0 && now - e < 10) recent = 1 }
-      else if (!(k in who)) who[k] = hit
-    }
-    END {
-      for (k in seen) if (!(k in bad)) print k "|" who[k]
-      if (recent) print "RECENT"
-    }' $files "$tf"
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# selfqfilter $1=pairs file $2=name|src|epoch file splits off the router's Kairos/Astraea lookups into $1.self, keeping device pairs in $1
-
-selfqfilter()
-{
-  local pairs="$1" times="$2" out
-  : > "$pairs.self"
-  dnsselfcount=0
-  [ -n "$(selfqfiles)" ] && [ -s "$times" ] || return 0
-  [ -n "$dnsselfqfloor" ] || dnsselfqfloor=$(( $(date +%s) - 7200 ))
-  out="$(selfqmatch "$times")"
-  case "$out" in
-    *RECENT*) sleep 3; out="$(selfqmatch "$times")" ;;
-  esac
-  dnsselfqfloor=$(( $(date +%s) - 60 ))
-  echo "$out" | grep -v '^RECENT$' | grep . > "$pairs.self"
-  [ -s "$pairs.self" ] || return 0
-  dnsselfcount="$(wc -l < "$pairs.self" | tr -d ' ')"
-  awk -F'|' 'NR == FNR { s[$1 "|" $2] = 1; next } !(($1 "|" $2) in s)' "$pairs.self" "$pairs" > "$pairs.dev"
-  mv -f "$pairs.dev" "$pairs"
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# selfqinfo $1=name $2=message logs one INFO line about a router lookup set aside, at most once per name every 6 hours
-
-selfqinfo()
-{
-  local now last
-  now=$(date +%s)
-  last="$(awk -v n="$1" '$1 == n { print $2 }' "$selfqseenfile" 2>/dev/null | tail -n 1)"
-  [ -n "$last" ] && [ $((now - last)) -lt 21600 ] && return 0
-  { awk -v n="$1" -v c=$((now - 21600)) '$1 != n && $2 >= c' "$selfqseenfile" 2>/dev/null; echo "$1 $now"; } > "$selfqseenfile.t"
-  mv -f "$selfqseenfile.t" "$selfqseenfile"
-  echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: $2" >> "$logfile"
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# selfqtool $1=self file $2=src $3=name prints which add-on made that router lookup ($4=base: any name under $3), "Kairos and Astraea" if both
-
-selfqtool()
-{
-  awk -F'|' -v s="$2" -v d="$3" -v b="$4" '
-    $2 == s && ($1 == d || (b != "" && substr("." $1, length($1) - length(d) + 1) == "." d)) { t[$3] = 1 }
-    END { if (("Kairos" in t) && ("Astraea" in t)) print "Kairos and Astraea"; else for (k in t) print k }' "$1"
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
-# selfqwhat $1=add-on name prints how a set-aside router lookup is described in the log
-
-selfqwhat()
-{
-  case "$1" in
-    Astraea) echo "Astraea's own certificate check" ;;
-    Kairos) echo "Kairos's own lookup (time servers and DNS checks)" ;;
-    *) echo "Kairos's and Astraea's own lookups" ;;
-  esac
-}
-
-# ===== Kairos/Astraea integration: end =====
-
 # -------------------------------------------------------------------------------------------------------------------------
 # reputationstatus echoes the dashboard's compact AbuseIPDB slot, fitted to $1 visible characters
 
@@ -7992,7 +7423,7 @@ alerturgent()
 isfeedmatchsource()
 {
   case "$1" in
-    dns-tunnel-heuristic|dropbear|httpd|nvram-change|ssh-directory-change|startup-script-edit|router-config-override|new-executable|startup-script-deleted|router-config-deleted|permission-escalation|cru|entware-cron|nat-rule|etc-critical-new|etc-critical-modified|etc-critical-deleted|addon-signature|iocmon-signature|iocmon-unsigned) return 1 ;;
+    dns-tunnel-heuristic|dropbear|httpd|nvram-change|ssh-directory-change|startup-script-edit|router-config-override|new-executable|startup-script-deleted|router-config-deleted|permission-escalation|cru|entware-cron|nat-rule|etc-critical-new|etc-critical-modified|etc-critical-deleted|iocmon-signature|iocmon-unsigned) return 1 ;;
     *) return 0 ;;
   esac
 }
@@ -8026,7 +7457,7 @@ devnamesrefresh()
   local now stamp ccl dsl dhn tmp="$devnamefile.$$"
   now=$(date +%s)
   stamp="$(head -n 1 "$devnamefile" 2>/dev/null)"; stamp="${stamp#\#}"
-  validateint "$stamp" 0 && [ "$now" -ge "$stamp" ] && [ "$((now - stamp))" -lt "$devnamemaxage" ] && return 0
+  validateint "$stamp" 0 && [ "$now" -ge "$stamp" ] && [ "$((now - stamp))" -lt "$devnamemaxage" ] && [ -f "$devnamefile.mac" ] && return 0
   nvramget custom_clientlist; ccl="$nvramval"
   nvramget dhcp_staticlist; dsl="$nvramval"
   nvramget dhcp_hostnames; dhn="$nvramval"
@@ -8035,7 +7466,7 @@ devnamesrefresh()
     {
       printf '@C\n%s\n@S\n%s\n@H\n%s\n@N\n' "$ccl" "$dsl" "$dhn"; cat "$devnmpfile"
       printf '\n@J\n'; cat "$devclientlist"; printf '\n@L\n'; cat "$tvleases"; printf '\n@A\n'; cat "$devarpfile"
-    } 2>/dev/null | awk '
+    } 2>/dev/null | awk -v mf="$tmp.mac" '
       function mac(m) { m = toupper(m); return (m ~ /^[0-9A-F][0-9A-F](:[0-9A-F][0-9A-F])+$/ && m != "00:00:00:00:00:00") ? m : "" }
       function ip4(v) { return v ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ }
       function cl(v) { gsub(/\\u[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]/, "", v); gsub(/\\/, "", v); gsub(/[][|<>"`$]/, "", v); gsub(/[[:cntrl:]]/, "", v); gsub(/  +/, " ", v); sub(/^ /, "", v); sub(/ $/, "", v); return substr(v, 1, 32) }
@@ -8050,10 +7481,29 @@ devnamesrefresh()
       sec == "J" { t = $0; while (match(t, /"[0-9A-Fa-f:]+":\{"ip":"[0-9.]+"/)) { x = substr(t, RSTART, RLENGTH); t = substr(t, RSTART + RLENGTH); split(x, f, "\""); at(f[6], f[2], 2) } }
       sec == "L" { if (NF >= 4) { at($3, $2, 3); nm($2, $4, 4) } }
       sec == "A" { if (NF >= 4 && $1 != "IP") at($1, $4, ($3 == "0x0" ? 4 : 1)) }
-      END { for (i in ipmac) if (ipmac[i] in name) print i " " name[ipmac[i]] }
+      END { printf "" > mf; for (i in ipmac) { print i " " ipmac[i] > mf; if (ipmac[i] in name) print i " " name[ipmac[i]] } }
     '
   } > "$tmp" 2>/dev/null
+  mv -f "$tmp.mac" "$devnamefile.mac" 2>/dev/null || rm -f "$tmp.mac"
   mv -f "$tmp" "$devnamefile" 2>/dev/null || rm -f "$tmp"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# devnameof prints the name the router knows LAN address $1 by, if any
+
+devnameof()
+{
+  devnamesrefresh
+  awk -v ip="$1" 'NR > 1 && $1 == ip { sub(/^[^ ]+ /, ""); print; exit }' "$devnamefile" 2>/dev/null
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# devmacof prints the MAC address behind LAN address $1, if the router knows it
+
+devmacof()
+{
+  devnamesrefresh
+  awk -v ip="$1" '$1 == ip { print $2; exit }' "$devnamefile.mac" 2>/dev/null
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -8064,8 +7514,7 @@ devnametag()
   local ip="${1%%->*}" name
   case "$1" in *"->"*) ;; *) printf '%s\n' "$1"; return ;; esac
   case "$ip" in ""|*[!0-9.]*) printf '%s\n' "$1"; return ;; esac
-  devnamesrefresh
-  name="$(awk -v ip="$ip" 'NR > 1 && $1 == ip { sub(/^[^ ]+ /, ""); print; exit }' "$devnamefile" 2>/dev/null)"
+  name="$(devnameof "$ip")"
   if [ -n "$name" ]; then printf '%s [%s]->%s\n' "$ip" "$name" "${1#*->}"; else printf '%s\n' "$1"; fi
 }
 
@@ -8076,7 +7525,7 @@ raisealert()
 {
   local kind="$1" indicator="$2" source="$3" detail="$4" dedupkey="${5:-$2}"
   local key="${kind}|${dedupkey}" nowepoch cooldownsec=21600 lastepoch=0 sevtag
-  reptag=""; repip=""; repscore=""; repwl=""; inteltag=""; inteltarget=""
+  reptag=""; repip=""; repscore=""; repwl=""
   migratealertlevel
 
   resolvestateroot
@@ -8113,7 +7562,6 @@ raisealert()
     printf '%s %s IOCMON[%s] - INFO: IOC match (%s): %s matched %s (%s) - not alerted.\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "$kind" "$indicator" "$source" "$detail" >> "$logfile"
   else
     [ -n "$stateroot" ] && reputationlookup "$kind" "$indicator" "$source"
-    astraeaintel "$(astraeatarget "$kind" "$indicator")"
     alertseverity "$kind" "$indicator" "$source" "$detail" "$repscore" "$repwl"
     sevtag="$(echo "$alertsev" | tr 'a-z' 'A-Z')"
     printf '%s %s IOCMON[%s] - WARNING: IOC match (%s): %s matched %s (%s) [%s].\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "$kind" "$indicator" "$source" "$detail" "$sevtag" >> "$logfile"
@@ -8124,7 +7572,6 @@ raisealert()
     local alertline
     alertline="$(date +'%b %d %Y %X') | $kind | $indicator | $source | $detail"
     [ -n "$reptag" ] && alertline="$alertline | $reptag"
-    [ -n "$inteltag" ] && alertline="$alertline | $inteltag"
     echo "$alertline | sev:$alertsev" >> "$stateroot/ioc_alerts.log"
     rotatelogfile "$stateroot/ioc_alerts.log" "$logsize"
 
@@ -8144,7 +7591,22 @@ raisealert()
     fi
   fi
 
-  [ "$raisebanner" -eq 1 ] && { [ "$alertemaildelivery" != "summary" ] || alerturgent "$kind" "$source"; } && queueemailalert "$kind" "$indicator" "$source" "$detail" "$repip" "$inteltarget"
+  [ "$raisebanner" -eq 1 ] && { [ "$alertemaildelivery" != "summary" ] || alerturgent "$kind" "$source"; } && queueemailalert "$kind" "$indicator" "$source" "$detail" "$repip"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# cleaniocfields takes a retired "<Name> <verdict>: <reason>" field, once, out of alerts stored by IOCMON 2.4.2 and earlier
+
+cleaniocfields()
+{
+  local file f=' [|] [A-Z][a-z]+ (clear|confirm|unknown|contained): [^|]*'
+  rm -f /jffs/addons/iocmon.d/addon_pq.ok
+  resolvestateroot
+  [ -n "$stateroot" ] || return
+  for file in "$stateroot/ioc_alerts.log" "$stateroot/ioc_alerts.log.1" "$stateroot/ioc_alerts.log.2" "$stateroot/alert_pending"; do
+    [ -s "$file" ] && grep -qE "$f( [|] sev:[a-z]*)?\$" "$file" || continue
+    sed -E "s/$f( [|] sev:[a-z]*)?\$/\\2/" "$file" > "$file.clean" && mv -f "$file.clean" "$file"
+  done
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -8465,7 +7927,7 @@ aghstatus()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# aghjq turns one query-log page into M| (page meta), Q| (domain|client|epoch|blocked) and R| (domain|ip) lines; no regex (no Oniguruma)
+# aghjq turns one query-log page into M| (page meta), Q| (domain|client|blocked) and R| (domain|ip) lines; no regex (no Oniguruma)
 aghjq='
 def key: . as $t
   | (if ($t | endswith("Z")) then { b: $t[19:-1], z: 0 }
@@ -8481,7 +7943,7 @@ def blocked: (.reason // "") | (startswith("Filtered") and . != "FilteredSafeSea
   ($d[] | select((try (.time | key) catch "0") > $cur)
    | ((.question.name // "") | ascii_downcase | rtrimstr(".")) as $n
    | select($n != "")
-   | "Q|\($n)|\(.client // "")|\((try (.time | key) catch "0")[0:10] | tonumber)|\(if blocked then 1 else 0 end)",
+   | "Q|\($n)|\(.client // "")|\(if blocked then 1 else 0 end)",
      (.answer // [] | .[] | select(.type == "A" or .type == "AAAA") | "R|\($n)|\(.value)"))
 '
 
@@ -8560,8 +8022,7 @@ aghquerypairs()
 
   aghqueries="$(grep -c '^Q|' "$tmp/all")"
   aghskippedblocked="$(grep -c '^Q|.*|1$' "$tmp/all")"
-  if [ "$aghincludeblocked" = "1" ]; then grep '^Q|' "$tmp/all"; else grep '^Q|.*|0$' "$tmp/all"; fi | cut -d'|' -f2,3,4 > "$outfile.times"
-  cut -d'|' -f1,2 "$outfile.times" | sort -u > "$outfile"
+  if [ "$aghincludeblocked" = "1" ]; then grep '^Q|' "$tmp/all"; else grep '^Q|.*|0$' "$tmp/all"; fi | cut -d'|' -f2,3 | sort -u > "$outfile"
   [ "$aghincludeblocked" = "1" ] && aghskippedblocked=0
   rm -rf "$tmp"
   return 0
@@ -8610,7 +8071,7 @@ aghreplyip()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# routeraddrs prints loopback and every address on the router's own interfaces, as Astraea defines them
+# routeraddrs prints loopback and every address on the router's own interfaces
 
 routeraddrs()
 {
@@ -8907,7 +8368,7 @@ phok()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# phjq turns one /api/queries reply into M|count|cursor|lowest id and Q|name|client|epoch|blocked lines newer than $cur
+# phjq turns one /api/queries reply into M|count|cursor|lowest id and Q|name|client|blocked lines newer than $cur
 
 phjq='
 def blocked: (.status // "") as $s | ($s | startswith("GRAVITY") or startswith("REGEX") or startswith("DENYLIST") or startswith("EXTERNAL_BLOCKED")) or $s == "SPECIAL_DOMAIN" or $s == "DBBUSY";
@@ -8916,7 +8377,7 @@ def blocked: (.status // "") as $s | ($s | startswith("GRAVITY") or startswith("
   ($q[] | select(.id > $cur)
    | ((.domain // "") | ascii_downcase | rtrimstr(".")) as $n
    | select($n != "")
-   | "Q|\($n)|\(.client.ip // "")|\(.time | floor)|\(if blocked then 1 else 0 end)")
+   | "Q|\($n)|\(.client.ip // "")|\(if blocked then 1 else 0 end)")
 '
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -8926,7 +8387,7 @@ phquerypairs()
 {
   local outfile="$1" tmp="/tmp/iocmon_ph.$$" jq url saved="" cur="" curfile="" snap="" pages=0 meta n low done=0
   phqueries=0; phskippedblocked=0
-  : > "$outfile"; : > "$outfile.times"
+  : > "$outfile"
   if ! jq="$(aghjqbin)"; then
     phwarn "DNS watch needs jq to read Pi-hole's query API - install it from the Entware components menu (opkg install jq)."
     return 1
@@ -8987,9 +8448,8 @@ phquerypairs()
 
   phqueries="$(grep -c '^Q|' "$tmp/all")"
   phskippedblocked="$(grep -c '^Q|.*|1$' "$tmp/all")"
-  if [ "$phincludeblocked" = "1" ]; then grep '^Q|' "$tmp/all"; else grep '^Q|.*|0$' "$tmp/all"; fi | cut -d'|' -f2,3,4 > "$outfile.times"
+  if [ "$phincludeblocked" = "1" ]; then grep '^Q|' "$tmp/all"; else grep '^Q|.*|0$' "$tmp/all"; fi | cut -d'|' -f2,3 | sort -u > "$outfile"
   [ "$phincludeblocked" = "1" ] && phskippedblocked=0
-  cut -d'|' -f1,2 "$outfile.times" | sort -u > "$outfile"
   rm -rf "$tmp"
   return 0
 }
@@ -9001,7 +8461,7 @@ phlogpairs()
 {
   local outfile="$1" f range="/tmp/iocmon_phrange.$$" sname="pihole"
   phqueries=0; phskippedblocked=0
-  : > "$outfile"; : > "$outfile.times"
+  : > "$outfile"
   [ "$phslot" = "2" ] && sname="pihole2"
   f="$(phlogfile)"
   if [ -z "$f" ]; then
@@ -9029,7 +8489,6 @@ phlogpairs()
   awk -F'|' -v inc="$phincludeblocked" 'FILENAME == ARGV[1] { b[$2] = 1; next } $1 == "Q" && (inc == "1" || !($2 in b)) { print $2 "|" $3 }' "$range.b" "$range.p" > "$range.k"
   phskippedblocked=$((phqueries - $(wc -l < "$range.k" | tr -d ' ')))
   sort -u "$range.k" > "$outfile"
-  [ -n "$(selfqfiles)" ] && grep -F 'dnsmasq' "$range" | dnslogtimes "$(routeraddrs)" > "$outfile.times"
   rm -f "$range" "$range.p" "$range.b" "$range.k"
   return 0
 }
@@ -9063,12 +8522,12 @@ dnsrouteronlycheck()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# phreadall $1=output file reads every configured Pi-hole into one domain|client list plus $1.times; 0 = read, 1 = none could be, 2 = first run
+# phreadall $1=output file reads every configured Pi-hole into one domain|client list; 0 = read, 1 = none could be, 2 = first run
 
 phreadall()
 {
   local out="$1" s rc any=0 fails=0 n=1
-  : > "$out"; : > "$out.times"
+  : > "$out"
   phchecked=0; phblockedskipped=0; phstate=""; phfailslot=""
   [ -n "$phmethod2" ] && n=2
   for s in 1 2; do
@@ -9079,11 +8538,11 @@ phreadall()
       0) any=1
          phrouteronlycheck "$out.$s"
          phchecked=$((phchecked + phqueries)); phblockedskipped=$((phblockedskipped + phskippedblocked))
-         cat "$out.$s" >> "$out"; cat "$out.$s.times" >> "$out.times" ;;
+         cat "$out.$s" >> "$out" ;;
       2) ;;
       *) fails=$((fails + 1)); phfailslot="$s" ;;
     esac
-    rm -f "$out.$s" "$out.$s.times"
+    rm -f "$out.$s"
   done
   phslot=1
   sort -u "$out" > "$out.t"; mv -f "$out.t" "$out"
@@ -9346,7 +8805,7 @@ tdquerypairs()
 {
   local outfile="$1" tmp="/tmp/iocmon_td.$$" jq url curfile saved="" cur="" page=1 meta n total low high newest="" newcur reset=0 done=0
   tdqueries=0; tdskippedblocked=0
-  : > "$outfile"; : > "$outfile.times"
+  : > "$outfile"
   if ! jq="$(aghjqbin)"; then
     tdwarn "DNS watch needs jq to read Technitium's query log - install it from the Entware components menu (opkg install jq)."
     return 1
@@ -9421,20 +8880,19 @@ tdquerypairs()
 
   tdqueries="$(wc -l < "$tmp/new" | tr -d ' ')"
   tdskippedblocked="$(grep -c '|1$' "$tmp/new")"
-  if [ "$tdincludeblocked" = "1" ]; then cat "$tmp/new"; else grep '|0$' "$tmp/new"; fi | awk -F'|' '{ print $3 "|" $4 "|" $2 }' > "$outfile.times"
+  if [ "$tdincludeblocked" = "1" ]; then cat "$tmp/new"; else grep '|0$' "$tmp/new"; fi | cut -d'|' -f3,4 | sort -u > "$outfile"
   [ "$tdincludeblocked" = "1" ] && tdskippedblocked=0
-  cut -d'|' -f1,2 "$outfile.times" | sort -u > "$outfile"
   rm -rf "$tmp"
   return 0
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# tdreadall $1=output file reads every configured Technitium server into one domain|client list plus $1.times; 0 = read, 1 = none could be, 2 = first run
+# tdreadall $1=output file reads every configured Technitium server into one domain|client list; 0 = read, 1 = none could be, 2 = first run
 
 tdreadall()
 {
   local out="$1" s rc any=0 fails=0 n=1
-  : > "$out"; : > "$out.times"
+  : > "$out"
   tdchecked=0; tdblockedskipped=0; tdstate=""; tdfailslot=""
   [ -n "$tdurl2" ] && n=2
   for s in 1 2; do
@@ -9445,11 +8903,11 @@ tdreadall()
       0) any=1
          dnsrouteronlycheck "$out.$s" "$(tdname)" "Technitium" "tdrouterwarned$s"
          tdchecked=$((tdchecked + tdqueries)); tdblockedskipped=$((tdblockedskipped + tdskippedblocked))
-         cat "$out.$s" >> "$out"; cat "$out.$s.times" >> "$out.times" ;;
+         cat "$out.$s" >> "$out" ;;
       2) ;;
       *) fails=$((fails + 1)); tdfailslot="$s" ;;
     esac
-    rm -f "$out.$s" "$out.$s.times"
+    rm -f "$out.$s"
   done
   tdslot=1
   sort -u "$out" > "$out.t"; mv -f "$out.t" "$out"
@@ -9633,11 +9091,11 @@ enablednsquerylogging()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# dnsquerylogowncount $1=file counts its active log-queries lines, leaving out the one Astraea adds under its own marker line
+# dnsquerylogcount $1=file counts its active log-queries lines
 
-dnsquerylogowncount()
+dnsquerylogcount()
 {
-  awk -v m="$astraealogmark" '$0 == m { a = 1; next } /^[[:space:]]*log-queries([[:space:]]*$|=)/ && !a { n++ } { a = 0 } END { print n + 0 }' "$1"
+  grep -cE '^[[:space:]]*log-queries([[:space:]]*$|=)' "$1"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -9645,20 +9103,19 @@ dnsquerylogowncount()
 
 disablednsquerylogging()
 {
-  local conf="/jffs/configs/dnsmasq.conf.add" before after astraeanote=""
+  local conf="/jffs/configs/dnsmasq.conf.add" before after
 
   [ -f "$conf" ] || return 0
-  grep -qxF "$astraealogmark" "$conf" && astraeanote=" Astraea's own log-queries line was kept, so dnsmasq still logs queries for Astraea."
 
-  before="$(dnsquerylogowncount "$conf")"
+  before="$(dnsquerylogcount "$conf")"
   if [ "$before" -eq 0 ]; then
-    echo -e "${CGreen}No active log-queries line of IOCMON's was found in dnsmasq.conf.add - nothing to remove.${astraeanote}${CClear}"
+    echo -e "${CGreen}No active log-queries line was found in dnsmasq.conf.add - nothing to remove.${CClear}"
     return 0
   fi
 
-  awk -v m="$astraealogmark" '$0 == m { print; a = 1; next } a && /^[[:space:]]*log-queries([[:space:]]*$|=)/ { print; a = 0; next } { a = 0 } !/^[[:space:]]*log-queries([[:space:]]*$|=)/' "$conf" > "$conf.iocmon" && cat "$conf.iocmon" > "$conf"
+  awk '!/^[[:space:]]*log-queries([[:space:]]*$|=)/' "$conf" > "$conf.iocmon" && cat "$conf.iocmon" > "$conf"
   rm -f "$conf.iocmon"
-  after="$(dnsquerylogowncount "$conf")"
+  after="$(dnsquerylogcount "$conf")"
 
   if [ "$after" -ne 0 ]; then
     echo -e "${CRed}ERROR: Could not remove log-queries from dnsmasq.conf.add - remove it by hand, then run: service restart_dnsmasq${CClear}"
@@ -9668,7 +9125,7 @@ disablednsquerylogging()
 
   echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: Removed dnsmasq query logging (log-queries) from dnsmasq.conf.add." >> "$logfile"
   service restart_dnsmasq >/dev/null 2>&1
-  echo -e "${CGreen}DNS watch turned off: removed log-queries from dnsmasq.conf.add and restarted dnsmasq.${astraeanote}${CClear}"
+  echo -e "${CGreen}DNS watch turned off: removed log-queries from dnsmasq.conf.add and restarted dnsmasq.${CClear}"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -9928,7 +9385,6 @@ checkdns()
 {
   dnschecked=0
   dnsqueriedcount=0
-  dnsselfcount=0
 
   [ "$enablednswatch" -eq 1 ] || return
 
@@ -9983,13 +9439,12 @@ checkdns()
     esac
     # 2 = first run, cursor set to now: still a completed check
     [ "$aghrc" -eq 2 ] && dnslastcheck=$(date +'%H:%M')
-    [ "$aghrc" -eq 0 ] || { rm -f "$dnspairfile.agh" "$dnspairfile.agh.times"; return; }
+    [ "$aghrc" -eq 0 ] || { rm -f "$dnspairfile.agh"; return; }
     dnschecked="$aghqueries"
     dnslastcheck=$(date +'%H:%M')
     querypairs="$(cat "$dnspairfile.agh")"
-    mv -f "$dnspairfile.agh.times" "$dnspairfile.times" 2>/dev/null
     rm -f "$dnspairfile.agh"
-    [ -z "$querypairs" ] && { rm -f "$dnspairfile.times"; return; }
+    [ -z "$querypairs" ] && return
   elif [ "$phmode" -eq 1 ]; then
     resolvestateroot
     [ -n "$stateroot" ] && mkdir -m 755 -p "$stateroot"
@@ -10005,13 +9460,12 @@ checkdns()
       partial) if [ "$phfailslot" = "2" ]; then dnslogshort="Backup Pi-hole could not be read - see the IOCMON log"; else dnslogshort="Primary Pi-hole could not be read - see the IOCMON log"; fi ;;
     esac
     [ "$phrc" -eq 2 ] && dnslastcheck=$(date +'%H:%M')
-    [ "$phrc" -eq 0 ] || { rm -f "$dnspairfile.ph" "$dnspairfile.ph.times"; return; }
+    [ "$phrc" -eq 0 ] || { rm -f "$dnspairfile.ph"; return; }
     dnschecked="$phchecked"
     dnslastcheck=$(date +'%H:%M')
     querypairs="$(cat "$dnspairfile.ph")"
-    mv -f "$dnspairfile.ph.times" "$dnspairfile.times" 2>/dev/null
     rm -f "$dnspairfile.ph"
-    [ -z "$querypairs" ] && { rm -f "$dnspairfile.times"; return; }
+    [ -z "$querypairs" ] && return
   elif [ "$tdmode" -eq 1 ]; then
     resolvestateroot
     [ -n "$stateroot" ] && mkdir -m 755 -p "$stateroot"
@@ -10027,13 +9481,12 @@ checkdns()
       partial) if [ "$tdfailslot" = "2" ]; then dnslogshort="Backup Technitium could not be read - see the IOCMON log"; else dnslogshort="Primary Technitium could not be read - see the IOCMON log"; fi ;;
     esac
     [ "$tdrc" -eq 2 ] && dnslastcheck=$(date +'%H:%M')
-    [ "$tdrc" -eq 0 ] || { rm -f "$dnspairfile.td" "$dnspairfile.td.times"; return; }
+    [ "$tdrc" -eq 0 ] || { rm -f "$dnspairfile.td"; return; }
     dnschecked="$tdchecked"
     dnslastcheck=$(date +'%H:%M')
     querypairs="$(cat "$dnspairfile.td")"
-    mv -f "$dnspairfile.td.times" "$dnspairfile.times" 2>/dev/null
     rm -f "$dnspairfile.td"
-    [ -z "$querypairs" ] && { rm -f "$dnspairfile.times"; return; }
+    [ -z "$querypairs" ] && return
   else
     # dnsmasq: tail its log-queries lines
     local synclog
@@ -10090,18 +9543,15 @@ checkdns()
       return
     fi
     dnsquerymissingwarned=0
-    [ -n "$(selfqfiles)" ] && grep -F 'dnsmasq' "$dnsrangefile" | dnslogtimes "$(routeraddrs)" > "$dnspairfile.times"
     rm -f "$dnsrangefile"
   fi
 
   dnsqueriedcount="$(echo "$querypairs" | wc -l | tr -d ' ')"
 
   echo "$querypairs" > "$dnspairfile"
-  selfqfilter "$dnspairfile" "$dnspairfile.times"
-  querypairs="$(cat "$dnspairfile")"
 
   if [ "$enablednstunnel" -eq 1 ]; then
-    [ -n "$querypairs" ] && echo "$querypairs" | dnstunnelscan | while IFS='|' read -r kind srcip a b; do
+    echo "$querypairs" | dnstunnelscan | while IFS='|' read -r kind srcip a b; do
       case "$kind" in
         LONG)
           indnsexceptionlist "$a" && continue
@@ -10113,15 +9563,8 @@ checkdns()
           ;;
       esac
     done
-    [ -s "$dnspairfile.self" ] && cut -d'|' -f1,2 "$dnspairfile.self" | dnstunnelscan | while IFS='|' read -r kind srcip a b; do
-      case "$kind" in
-        LONG) selfqinfo "tunnel:$a" "Unusually long DNS query name $a from the router ($srcip) was $(selfqwhat "$(selfqtool "$dnspairfile.self" "$srcip" "$a")") - no tunneling alert raised." ;;
-        VOL)  [ "$b" -ge "$dnstunnelsubthreshold" ] && selfqinfo "tunnel:$a" "$b distinct subdomains of $a looked up by the router ($srcip) were $(selfqwhat "$(selfqtool "$dnspairfile.self" "$srcip" "$a" base)") - no tunneling alert raised." ;;
-      esac
-    done
   fi
 
-  [ -s "$dnspairfile.self" ] && cut -d'|' -f1,2 "$dnspairfile.self" >> "$dnspairfile"
   set -- "$dnspairfile"
   [ -s "$domainsfile" ] && set -- "$@" "$domainsfile"
   [ -s "$qfdomfile" ] && set -- "$@" "$qfdomfile"
@@ -10140,17 +9583,13 @@ checkdns()
       for (d in msrc) { n = split(srcs[d], sl, ","); for (i = 1; i <= n; i++) print sl[i]"|"d"|"msrc[d]"|"mfam[d] }
     }
   ' "$@" | while IFS='|' read -r srcip matcheddomain source family; do
-    selftool=""
-    [ -s "$dnspairfile.self" ] && selftool="$(selfqtool "$dnspairfile.self" "$srcip" "$matcheddomain")"
     if indnsexceptionlist "$matcheddomain"; then
       echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: DNS query for $matcheddomain from $srcip matched the $source IoC feed but is on the DNS exception list - no alert raised." >> "$logfile"
-    elif [ -n "$selftool" ]; then
-      selfqinfo "feed:$matcheddomain" "DNS query for $matcheddomain from the router ($srcip) matched the $source IoC feed but was $(selfqwhat "$selftool") - no alert raised."
     else
       raisealert "dns" "${srcip}->${matcheddomain}" "$source" "$family" "$matcheddomain"
     fi
   done
-  rm -f "$dnspairfile" "$dnspairfile.self" "$dnspairfile.times"
+  rm -f "$dnspairfile"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -11035,6 +10474,255 @@ checkentwarecron()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
+# upnprule reads UPnP rule $1 into ur_ip, ur_proto and its LAN port range ur_lo/ur_hi; fails on any rule it can't read for certain
+
+upnprule()
+{
+  ur_ip=""; ur_proto=""; ur_lo=""; ur_hi=""
+  set -- $(printf '%s\n' "$1" | awk '
+    /^-A VUPNP / && match($0, / -j DNAT --to-destination [0-9.]+(:[0-9]+(-[0-9]+)?)?$/) {
+      t = substr($0, RSTART + 26); r = substr($0, 1, RSTART - 1); n = split(t, d, /[:-]/)
+      if (match(r, /^-A VUPNP (-[sd] [0-9.\/]+ )*-p [a-z]+ /)) { p = substr(r, RSTART, RLENGTH); sub(/ $/, "", p); sub(/^.* /, "", p) } else p = "any"
+      lo = d[2]; hi = (n > 2 ? d[3] : lo)
+      if (lo == "") {
+        if (r !~ /["!]/ && match(r, / --dport [0-9]+(:[0-9]+)?/)) { split(substr(r, RSTART + 9, RLENGTH - 9), q, ":"); lo = q[1]; hi = (q[2] == "" ? lo : q[2]) }
+        else { lo = 1; hi = 65535 }
+      }
+      print d[1], p, lo, hi
+    }')
+  [ "$#" -eq 4 ] || return 1
+  ur_ip="$1"; ur_proto="$2"; ur_lo="$3"; ur_hi="$4"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# upnpexcepted succeeds when UPnP rule $1 is covered by an exception; ux_risky names a remote-access port that kept one from applying
+
+upnpexcepted()
+{
+  local r
+  ux_risky=""
+  [ -n "$upnpexceptions" ] && upnprule "$1" || return 1
+  r="$(printf '%s\n' "$upnpexceptions" | awk -F'|' -v ip="$ur_ip" -v mac="$(devmacof "$ur_ip")" -v lo="$ur_lo" -v hi="$ur_hi" -v risky="$upnpriskyports" '
+    BEGIN { n = split(risky, k, " "); for (i = 1; i <= n; i++) if (k[i] + 0 >= lo + 0 && k[i] + 0 <= hi + 0) { rp = k[i]; break } }
+    $1 != "" && ($1 == ip || $1 == mac) {
+      if ($2 != "") { m = split($2, p, "-"); a = p[1] + 0; b = (m > 1 ? p[2] : p[1]) + 0; if (lo + 0 < a || hi + 0 > b) next; if (m == 1) { ok = 1; exit } }
+      if (rp == "") { ok = 1; exit }
+      kept = rp
+    }
+    END { if (ok) print "ok"; else if (kept != "") print kept }')"
+  [ "$r" = "ok" ] && return 0
+  ux_risky="$r"
+  return 1
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# upnpports prints the LAN port or range upnprule read, as 9305 or 9300-9310
+
+upnpports()
+{
+  if [ "$ur_lo" = "$ur_hi" ]; then echo "$ur_lo"; else echo "$ur_lo-$ur_hi"; fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# upnpportsvalid turns typed ports $1 into $uxports (empty = any port); fails unless it is a port, a range such as 9300-9310, or blank
+
+upnpportsvalid()
+{
+  uxports="$(printf '%s' "$1" | tr -d ' ' | tr ':' '-')"
+  [ -z "$uxports" ] && return 0
+  printf '%s\n' "$uxports" | grep -qE '^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$' || return 1
+  [ "${uxports%-*}" -le "${uxports#*-}" ] && [ "${uxports#*-}" -le 65535 ] || return 1
+  [ "${uxports%-*}" = "${uxports#*-}" ] && uxports="${uxports%-*}"
+  return 0
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# upnpwho prints exception device $1 (an address or a MAC) with the name, and for a MAC the address, the router knows it by
+
+upnpwho()
+{
+  local ip="$1" name=""
+  case "$1" in *:*) devnamesrefresh; ip="$(awk -v m="$1" '$2 == m { print $1; exit }' "$devnamefile.mac" 2>/dev/null)" ;; esac
+  [ -n "$ip" ] && name="$(devnameof "$ip" | cut -c1-20)"
+  case "$1" in
+    *:*) if [ -n "$ip" ]; then echo "$1 [${name:+$name, }now $ip]"; else echo "$1 [not seen now]"; fi ;;
+    *) echo "$1${name:+ [$name]}" ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# upnpaddentry asks how to recognize device $1 (an address or a MAC), takes a note, and saves it with ports $2
+
+upnpaddentry()
+{
+  local who="$1" ports="$2" mac sel note nl="
+"
+  case "$who" in
+    *:*) mac="$who" ;;
+    *) mac="$(devmacof "$who")"
+       if [ -n "$mac" ]; then
+         echo ""
+         echo -e "  ${InvDkGray}${CWhite}(1)${CClear} : By its address, ${CGreen}$who${CClear}"
+         echo -e "  ${InvDkGray}${CWhite}(2)${CClear} : By the device itself, ${CGreen}$mac${CClear} (the exception follows it if its address changes)"
+         echo ""
+         read -p "Recognize the device how? (1-2, Enter = 1): " sel
+         case "$sel" in ""|1) mac="" ;; 2) who="$mac" ;; *) echo -e "${CRed}Invalid selection.${CClear}"; sleep 1; return 1 ;; esac
+       fi ;;
+  esac
+  if [ -n "$mac" ]; then
+    case "$mac" in ?[26AE]:*) echo -e "${CYellow}This looks like a random (private) MAC address. If the device changes it, the exception stops matching.${CClear}" ;; esac
+  else
+    nvramget dhcp_staticlist
+    case "$nvramval" in *">$who>"*|*">$who<"*|*">$who") ;; *) echo -e "${CYellow}No DHCP reservation was found for $who. If its address changes, another device could get this exception.${CClear}" ;; esac
+  fi
+  case " $upnpriskyports " in *" ${ports:-any} "*) echo -e "${CYellow}Port $ports gives remote or file access to this device. Only except it if you opened it on purpose.${CClear}" ;; esac
+  if printf '%s\n' "$upnpexceptions" | grep -qF "$who|$ports|"; then
+    echo -e "${CYellow}That exception is already on the list.${CClear}"; sleep 2; return 1
+  fi
+  echo ""
+  IFS= read -r -p "Short note (up to 64 characters, Enter for none): " note
+  upnpexceptions="${upnpexceptions:+$upnpexceptions$nl}$who|$ports|$(ipnoteclean "$note")"
+  saveconfig
+  echo ""
+  if [ -n "$ports" ]; then ports="port $ports"; else ports="any port except remote-access and file-sharing ports"; fi
+  echo -e "${CGreen}Exception added: $who, $ports.${CClear}"
+  sleep 2
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# vupnpexceptions lists, adds, edits and deletes the devices whose UPnP rules never alert
+
+vupnpexceptions()
+{
+  local count idx entry who ports note sel val rules list
+
+  excmergedisk
+  while true; do
+    [ "$exitallmenus" -eq 1 ] && break
+    clear
+    echo -en "${InvGreen} ${InvDkGray}${CWhite} "; padright "${advsettingsmenunum}.5.5 UPnP Exceptions" 136; echo -e "${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+    echo -e "${InvGreen} ${CClear} Trusted devices, such as a game console, that open ports through UPnP. A new UPnP rule to a device and port listed here is written to${CClear}"
+    echo -e "${InvGreen} ${CClear} the log as INFO instead of raising an alert. UPnP rules to any other device, and every manual port forward, still alert.${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+    echo -e "${InvGreen} ${CClear} Remote-access and file-sharing ports (such as 22, 23, 445 and 3389) always alert, unless an entry names that single port.${CClear}"
+    echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+
+    count=0
+    if [ -z "$upnpexceptions" ]; then
+      echo -e "${InvGreen} ${CClear} ${CDkGray}(no exceptions configured)${CClear}"
+    else
+      while IFS='|' read -r who ports note; do
+        count=$((count+1))
+        [ "${#note}" -gt 50 ] && note="$(printf '%.49s' "$note")>"
+        echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}($(printf '%2d' "$count"))${CClear} : ${CGreen}"
+        printf '%-61s' "$(upnpwho "$who")"; echo -en "${CClear} | "; printf '%-11s | %s\n' "${ports:-any port}" "$note"
+      done <<EOF
+$upnpexceptions
+EOF
+    fi
+
+    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}  | ${CClear}"
+    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( p)${CClear} : Pick from the UPnP rules open now${CClear}"
+    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( a)${CClear} : Add a device from the list of known devices, or type its address${CClear}"
+    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( d)${CClear} : Delete an exception${CClear}"
+    echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( e)${CClear} : Return to Advanced Settings${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+    echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
+    echo ""
+    read -p "Please select? (number=Edit, p=Pick, a=Add, d=Delete, e=Exit): " sel || break
+
+    case "$sel" in
+      [Pp])
+        clear
+        echo -e "${CGreen}[UPnP Rules Open Now]${CClear}"
+        echo ""
+        rules=""; idx=0
+        list="$(iptables-save -t nat 2>/dev/null | grep '^-A VUPNP ')"
+        while IFS= read -r entry; do
+          upnprule "$entry" || continue
+          idx=$((idx+1))
+          rules="${rules}$ur_ip $(upnpports)
+"
+          val="$(upnpwho "$ur_ip")"; upnpexcepted "$entry" && val="$val (already excepted)"
+          printf '  (%2d) : %-5s port %-11s to  %s\n' "$idx" "$ur_proto" "$(upnpports)" "$val"
+        done <<EOF
+$list
+EOF
+        if [ "$idx" -eq 0 ]; then
+          echo -e "${CYellow}No UPnP rules are open right now. Start the game or app on the device, then try again, or use (a).${CClear}"
+          echo ""
+          read -rsp $'Press any key to continue...\n' -n1 key
+          continue
+        fi
+        echo ""
+        read -p "Select a rule number (blank to cancel): " val
+        [ -n "$val" ] || continue
+        entry=""; validateint "$val" 1 && entry="$(printf '%s' "$rules" | sed -n "${val}p")"
+        [ -n "$entry" ] || { echo -e "${CRed}Invalid selection.${CClear}"; sleep 1; continue; }
+        echo ""
+        echo -e "  ${InvDkGray}${CWhite}(1)${CClear} : Only port ${CGreen}${entry#* }${CClear}"
+        echo -e "  ${InvDkGray}${CWhite}(2)${CClear} : Any port of this device, except remote-access and file-sharing ports"
+        echo ""
+        read -p "Which ports? (1-2, blank to cancel): " val
+        case "$val" in 1) upnpaddentry "${entry%% *}" "${entry#* }" ;; 2) upnpaddentry "${entry%% *}" "" ;; esac
+        ;;
+      [Aa])
+        clear
+        echo -e "${CGreen}[Devices Known to This Router]${CClear}"
+        echo ""
+        devnamesrefresh
+        list="$(sed 1d "$devnamefile" 2>/dev/null | awk '{ split($1, o, "."); printf "%03d%03d%03d%03d %s\n", o[1], o[2], o[3], o[4], $0 }' | sort | cut -d' ' -f2-)"
+        [ -n "$list" ] && printf '%s\n' "$list" | awk '{ ip = $1; sub(/^[^ ]+ /, ""); printf "  (%2d) : %-15s  %s\n", NR, ip, $0 }'
+        echo ""
+        read -p "Device number, IP address or MAC address (blank to cancel): " val
+        [ -n "$val" ] || continue
+        who="$(printf '%s' "$val" | tr 'a-f-' 'A-F:')"
+        if validateint "$val" 1; then who="$(printf '%s\n' "$list" | sed -n "${val}p")"; who="${who%% *}"; fi
+        if ! printf '%s\n' "$who" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$'; then
+          case "$who" in ""|*/*|0*|*.0[0-9]*) who="" ;; *) validipcidr "$who" || who="" ;; esac
+        fi
+        [ -n "$who" ] || { echo -e "${CRed}Not a device number, an IP address (192.168.50.241) or a MAC address (AA:BB:CC:DD:EE:FF).${CClear}"; sleep 2; continue; }
+        echo ""
+        read -p "Port or range on the device, e.g. 9305 or 9300-9310 (Enter = any port): " val
+        upnpportsvalid "$val" || { echo -e "${CRed}Not a port (1-65535) or a range such as 9300-9310.${CClear}"; sleep 2; continue; }
+        upnpaddentry "$who" "$uxports"
+        ;;
+      [Dd])
+        [ "$count" -eq 0 ] && continue
+        read -p "Delete which entry number? (1-$count, blank to cancel): " val
+        if validateint "$val" 1 && [ "$val" -le "$count" ]; then
+          upnpexceptions="$(printf '%s\n' "$upnpexceptions" | sed "${val}d")"
+          saveconfig
+        fi
+        ;;
+      [Ee]) break ;;
+      [Ee]!) exitallmenus=1; break ;;
+      *)
+        validateint "$sel" 1 && [ "$sel" -le "$count" ] || continue
+        entry="$(printf '%s\n' "$upnpexceptions" | sed -n "${sel}p")"
+        who="${entry%%|*}"; note="${entry#*|}"; ports="${note%%|*}"; note="${note#*|}"
+        echo ""
+        printf 'Current: %s, %s%s\n' "$(upnpwho "$who")" "${ports:-any port}" "${note:+, $note}"
+        read -p "New port or range (Enter keeps it, any = any port): " val
+        case "$val" in
+          "") ;;
+          [Aa][Nn][Yy]) ports="" ;;
+          *) upnpportsvalid "$val" || { echo -e "${CRed}Not a port (1-65535) or a range such as 9300-9310.${CClear}"; sleep 2; continue; }
+             ports="$uxports" ;;
+        esac
+        IFS= read -r -p "New note (Enter keeps it, - removes it): " val
+        case "$val" in "") ;; -) note="" ;; *) note="$(ipnoteclean "$val")" ;; esac
+        [ "$who|$ports|$note" = "$entry" ] && continue
+        upnpexceptions="$(printf '%s\n' "$upnpexceptions" | UXNEW="$who|$ports|$note" awk -v n="$sel" 'NR == n { print ENVIRON["UXNEW"]; next } { print }')"
+        saveconfig
+        ;;
+    esac
+  done
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
 # checkfirewallrules alerts on a new port-forward, gaming/"Open NAT" port-forward, or UPnP-created NAT rule
 
 checkfirewallrules()
@@ -11042,7 +10730,7 @@ checkfirewallrules()
   [ "$enablefwrulediff" -eq 1 ] || return
   which iptables-save >/dev/null 2>&1 || return
 
-  local newtab="$stateroot/fw_rules_baseline.db.new" oldtab="$stateroot/fw_rules_baseline.db" newentries
+  local newtab="$stateroot/fw_rules_baseline.db.new" oldtab="$stateroot/fw_rules_baseline.db" newentries detail ux_risky
 
   iptables-save -t nat 2>/dev/null | grep -E '^-A (VSERVER|GAME_VSERVER|VUPNP) ' | sort > "$newtab"
 
@@ -11062,7 +10750,13 @@ checkfirewallrules()
 
   echo "$newentries" | while IFS= read -r entry; do
     [ -z "$entry" ] && continue
-    raisealert "firewall" "$entry" "nat-rule" "unexpected new port-forward/UPnP NAT rule - review for unauthorized WAN exposure"
+    detail="unexpected new port-forward/UPnP NAT rule - review for unauthorized WAN exposure"
+    if upnpexcepted "$entry"; then
+      printf '%s %s IOCMON[%s] - INFO: New UPnP rule to %s, %s port %s, is on the UPnP exception list - no alert raised.\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "$(upnpwho "$ur_ip")" "$ur_proto" "$(upnpports)" >> "$logfile"
+      continue
+    fi
+    [ -n "$ux_risky" ] && detail="$detail (this device has a UPnP exception, but port $ux_risky gives remote or file access, so it needs an entry for that port alone)"
+    raisealert "firewall" "$entry" "nat-rule" "$detail"
   done
 }
 
@@ -11877,7 +11571,7 @@ testdetection()
     echo -e "Simulating a detection of ${CGreen}${simindicator}${CClear} (from the ${CGreen}${simsource}${CClear} feed)..."
     echo ""
     raisealert "simulated" "$simindicator" "$simsource" "$simfamily - SIMULATED TEST via (T) hotkey, not a real detection"
-    local testrepip="$repip" testrepreason="$repreason" testintel="$inteltag"
+    local testrepip="$repip" testrepreason="$repreason"
     flushemailbatch
     blanklineguard
     if [ "$enableabuseipdb" != "1" ] || [ -z "$abuseipdbapikey" ]; then
@@ -11888,7 +11582,6 @@ testdetection()
     else
       echo -e "${CYellow}AbuseIPDB reputation check (SIMULATED TEST): not checked - ${testrepreason:-no lookup was made}.${CClear}"
     fi
-    [ -n "$testintel" ] && echo -e "${CYellow}Astraea certificate intel (information only):${CClear} ${testintel#Astraea }"
     echo ""
     echo -e "${CGreen}Simulated detection logged. Check the IoC log ((V) from the main screen), the Reputation log ((U)) and the red banner${CClear}"
     echo -e "${CGreen}on the main screen to confirm the alert pipeline is working; press (A) there to acknowledge it.${CClear}"
@@ -12781,7 +12474,6 @@ function cand(line,   n, p, i, k, src, v, d, nd) {
   n = split(line, p, / [|] /)
   if (n > 0 && p[n] ~ /^exc:/) n--
   if (n > 0 && p[n] ~ /^sev:/) n--
-  if (n > 0 && p[n] ~ /^Astraea (clear|confirm|unknown|contained): /) n--
   if (n > 0 && p[n] ~ /^(TEST )?AbuseIPDB /) n--
   if (n < 5) return 0
   k = p[2]; src = p[n - 1]; v = p[3]
@@ -12790,7 +12482,7 @@ function cand(line,   n, p, i, k, src, v, d, nd) {
   if (k == "dns") { sub(/^.*->/, "", v); v = tolower(v); nd = split(v, d, "."); if (nd >= 2) v = d[nd - 1] "." d[nd]; L = "dns" }
   else if (k == "conntrack") { sub(/^.*->/, "", v); L = "ip" }
   else if (k == "fsintegrity") {
-    if (src ~ /^etc-critical-/ || src == "addon-signature") return 0
+    if (src ~ /^etc-critical-/) return 0
     L = "file"; C = (crit(v) || src ~ /^(ssh-directory-change|startup-script-edit|startup-script-deleted|router-config-override|router-config-deleted)$/)
   }
   else if (k == "cron") L = "cron"
@@ -12888,7 +12580,7 @@ allowkey()
   case "$1" in
     dns) allowlist="dns"; allowvalue="$(basedomain "$(echo "${2##*->}" | tr 'A-Z' 'a-z')")" ;;
     conntrack) allowlist="ip"; allowvalue="${2##*->}" ;;
-    fsintegrity) case "$3" in etc-critical-*|addon-signature) return 1 ;; esac; allowlist="file"; allowvalue="$2" ;;
+    fsintegrity) case "$3" in etc-critical-*) return 1 ;; esac; allowlist="file"; allowvalue="$2" ;;
     cron) allowlist="cron"; allowvalue="$2" ;;
     *) return 1 ;;
   esac
@@ -13763,7 +13455,7 @@ applyimportedconfig()
   local importfile="$1" keepextdrivelabel="$extdrivelabel" keeplogfilepath="$logfilepath" newfswatchdirs="" entry oldlabel translated=0
   local keeptfkey="$threatfoxapikey" keepuhkey="$urlhausapikey" keepqfkey="$qfeedsapikey" keepaipdbkey="$abuseipdbapikey" keepaghcred="$aghcred" keepaghcred2="$aghcred2" keepphcred="$phcred" keepphcred2="$phcred2" keeptdcred="$tdcred" keeptdcred2="$tdcred2" keptkeys=""
 
-  alertlevel=""; alertfeedonly=0; dnssharedhostsrev=1; ipexceptionnotes=""
+  alertlevel=""; alertfeedonly=0; dnssharedhostsrev=1; ipexceptionnotes=""; upnpexceptions=""
   . "$importfile"
   migratealertlevel
 
@@ -14666,11 +14358,11 @@ fi
 
 checktimeoutbin
 webuirefreshpage
+cleaniocfields
 migrateiocseverity
-rm -f "$addonsigstate" "$relsigstate"
+rm -f "$relsigstate"
 relsigrestoredstartup
 tvrunning || tvrules del
-addoncheckall
 relsigcheckall
 
 # Check for updates
@@ -14983,7 +14675,6 @@ while true; do
   checkfeedupdate
   geoipupdate cycle
   checklogrotate
-  addoncheckall
   relsigcheckall
 
   scanbulletprinted=0
@@ -15000,32 +14691,30 @@ while true; do
   checkdns
   if [ "$enablednswatch" -eq 1 ]; then
     blanklineguard
-    dnsselfnote=""
-    [ "${dnsselfcount:-0}" -gt 0 ] && dnsselfnote=" (${CGreen}${dnsselfcount}${CClear} router lookup(s) by Kairos/Astraea set aside)"
     if dnsusesph && [ "$phstate" = "none" ]; then
       echo -e "  ${CYellow}* WARNING: DNS watch could not read Pi-hole - see the IOCMON log.${CClear}"
     elif dnsusesph && [ "$phstate" = "partial" ]; then
-      echo -e "  ${CYellow}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from Pi-hole (${CYellow}one Pi-hole could not be read${CClear}) against known-malicious-domain feeds${dnsselfnote}"
+      echo -e "  ${CYellow}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from Pi-hole (${CYellow}one Pi-hole could not be read${CClear}) against known-malicious-domain feeds"
     elif dnsusesph; then
-      echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from Pi-hole against known-malicious-domain feeds${dnsselfnote}"
+      echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from Pi-hole against known-malicious-domain feeds"
     elif dnsusestd && [ "$tdstate" = "none" ]; then
       echo -e "  ${CYellow}* WARNING: DNS watch could not read Technitium - see the IOCMON log.${CClear}"
     elif dnsusestd && [ "$tdstate" = "partial" ]; then
-      echo -e "  ${CYellow}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from Technitium (${CYellow}one Technitium server could not be read${CClear}) against known-malicious-domain feeds${dnsselfnote}"
+      echo -e "  ${CYellow}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from Technitium (${CYellow}one Technitium server could not be read${CClear}) against known-malicious-domain feeds"
     elif dnsusestd; then
-      echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from Technitium against known-malicious-domain feeds${dnsselfnote}"
+      echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from Technitium against known-malicious-domain feeds"
     elif [ "$aghfailover" = "2" ] && dnsusesagh; then
       echo -e "  ${CYellow}* WARNING: DNS watch could not read the primary or the backup AdGuard Home - see the IOCMON log.${CClear}"
     elif [ "$aghfailover" = "1" ] && dnsusesagh; then
-      echo -e "  ${CYellow}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from the ${CYellow}backup${CClear} AdGuard Home (${aghurl2%/}) against known-malicious-domain feeds${dnsselfnote}"
+      echo -e "  ${CYellow}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from the ${CYellow}backup${CClear} AdGuard Home (${aghurl2%/}) against known-malicious-domain feeds"
     elif dnsusesagh && ! aghanylogin; then
       echo -e "  ${CYellow}* WARNING: DNS watch skipped - the AdGuard Home login is missing. Add it under Configuration Menu ${advsettingsmenunum}.2, item 12.${CClear}"
     elif dnsusesagh; then
-      echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from AdGuard Home's query log against known-malicious-domain feeds${dnsselfnote}"
+      echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from AdGuard Home's query log against known-malicious-domain feeds"
     elif dnsquerylogenabled && nextdnsactive; then
-      echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from dnsmasq (forwarding to NextDNS) against known-malicious-domain feeds${dnsselfnote}"
+      echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) from dnsmasq (forwarding to NextDNS) against known-malicious-domain feeds"
     elif dnsquerylogenabled; then
-      echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) against known-malicious-domain feeds${dnsselfnote}"
+      echo -e "  ${CGreen}*${CClear} Checked ${CGreen}${dnsqueriedcount}${CClear} DNS domain lookup(s) against known-malicious-domain feeds"
     else
       echo -e "  ${CYellow}*${CClear} DNS watch is on but dnsmasq query logging isn't - turn it on under Configuration Menu ${advsettingsmenunum}.2, item 1"
     fi
@@ -15091,109 +14780,109 @@ done
 
 exit 0
 
-#Signature: sigmon/1 project=IOCMON file=iocmon.sh version=2.4.2 sig=ecdsa-p384-sha384 key=sha256:373d67903a61dcaf45cac1bd1af69561a24f1497a744e8cc36b732b124cf995a pq=ML-DSA-87 pqkey=sha256:18a1b9ba7caff5565121beb48df032863c94acce406b3eb79374b04b8ade50de
-#Signed: 2026-12-24 14:01:16 UTC (v2.4.2)
+#Signature: sigmon/1 project=IOCMON file=iocmon.sh version=2.4.4 sig=ecdsa-p384-sha384 key=sha256:373d67903a61dcaf45cac1bd1af69561a24f1497a744e8cc36b732b124cf995a pq=ML-DSA-87 pqkey=sha256:18a1b9ba7caff5565121beb48df032863c94acce406b3eb79374b04b8ade50de
+#Signed: 2026-12-27 18:43:53 UTC (v2.4.4)
 #-----BEGIN ML-DSA-87 SIGNATURE-----
-#4xAP8hrgl5lu7e2U0fB9R2iSBC2pW3V6+8yhigTLf7PjZOGDFw3Uw/snB82tt7Ig
-#fF5SbTAvJfzs4qPKaST3r85MyIvcAR9jULfK5fJWwwPRWEXVTf0ujg3ZxZs+scvG
-#cfWZ3ThugMIdxUIVFl6t38hvBpazUGLKN1SGy5w59ybPfyQKJd9KGujMaE/ixEnU
-#MWsq1xA2J3tjjwgDY43Vi4hfHkx3IYcXtwGUGradCgrptACGeX6XWhDHFCZRz/0I
-#40J8zt7XuHDoCKZeg81ZqfZH2eDUargBizjXGkyLntDkHHNDwP4xBAVPYMBJogdn
-#8I9xJeAjPOWDqV1bVUnewbttlMCRwIQykUnOHy1XnS+hJiL5zfHc0FeyXZOWPpzm
-#xUZKuZrTc9OyXZnJU8KLVauz34n+I0qcgZdcaLyqaZtG/5FXurcmmhAffQyv6sRN
-#GvYL9B5cce1/BLNHp6xu4nosVwPLK1a0iwg4cql4Wnsi7/BvR5YvPMlIRom5hYFI
-#JRloU5M5qvvP/AKWeTptgM0IYHe/0AyWgU5ykLf9JE3ZR8rzt+/tCobLIoqTGVX6
-#yCB+4qmH7g+8d62v3rAbWSSkQ8BJieoVyifA0NSPyLTMlFglBYk5RKfAJTVT2wG2
-#5cIbUS2afyTop9L5CveNbVnUmV3+VxzT3C72EcSkHR69yBISFOBgDlCVdqYdhjqH
-#lHoPs9yjNtbjfJHNYsYOEvTdl2TLvs+ZX29T1hsY7KsNNDB05LF9Si6EUE2Sg/A7
-#1qVOQXI9vk9OXvMPHqDbOp8M5qdVhG23tplJAHTPP8ZnUI5746X+jx0k0pD//dKI
-#5TqWx6/IRLTmXZiZ4bovfFZe0YVgHzpVNtOuaGs1Fk1reu8uRf0amRwKz74B7yPY
-#kHzIZlhHjy4Go64trJvDtsqUOt11TSBNYoTa/xOIf59R73QU5AHPpdchk+qDikUP
-#xyWN9nIZcDYBHTApNNOXfbmzx2iVXMKzdPonCLYpLeGRU6q57rwzPgg1qA/9abww
-#X3yaIlsNhXLPIZ7/6KybnJ9SpvpeJLKks8rrjFusx9y1T+k7fSgU5QV2Fol9WgPa
-#7YA3LSMxSNOnrI4TPBMNDOgP3crvVDcJO/j0OBfNR0nMlhBWm5dXWDSTAt5d2jLC
-#5jyY2Rk7d4XBfvhBPjeY+5MNiihNHKRDrQoqv59CjJVV1sK0iPShw8f0+83OR8Kp
-#xloyAJmX5CcNWpUUKV2T7x7hyrLzt3JG4/aZ7y7mqPhW3QKFyfuQu4SqThtkGS6O
-#a9wFl5/aV0qGJv9edHCEpmZTS0gCOMUsKU2KTW2SElrE3FQ0vtENAIU9/xmDCqjQ
-#hKb52FIoYBiVH5Xf82/zfVkvAH5ZPjrqcDgT2/nU4q2M9HBAPBVnRtvtpx5tfk9w
-#wxdkAO6+RaNyNLXVnlhKjoR+38nZG+2Kr3b5HeaJXs2NEdN7oeyNaIe0buWiY7qV
-#0cZO97W+5HT9PMoU4lG2Rg5aOfo66f2GNPQe6gG6GBAMLTHcHrD+bKp87E7hRk7j
-#u/Ltblz/dol+YwTzSGVR21haSvUZW0fwhYjrQVda0ni188MDLxL4aZyj7fzAxxGI
-#PHzmdZ4rfet5uVT4XCAOJjiZ3ndu4bXvDxfWwFYYuO+NsJexjdSwcrzqy1aDIA14
-#Fp2ml6ZrSUqN/P5D0x7aVGtDK4uKTXmklIuYpz27Sg8EgbhiUb6MWB06rPcvDnS6
-#u+uI0HNY+dpWGfPOVqaxJX95+QDGqzsv8TJm5vZOtJztGDiNzd/Qo+5h72W5NtVO
-#RnR+/6R0b/WszGhZ8MAegaCpcEIT54A1a/WhihP4bEpPzanaLnOPSY108kYvhsQ0
-#+yVD9FHyNnYj2NYw/3bVm/sNvV7644xx4KINtwwNvwTdrc4bh3aQXZfU+pLF4zbo
-#ETeb5GiCSf/Rlci/+kl1YtqgGA2LMIUcpeV7v7TXxErceVp+wUe5/yg7Yvl4uJRw
-#4BzHFeQQN54YOSGCGmmaqADM3ItEM6oIbZVaWnNFyXzeAlR7tkG4pEGO82ms0pAo
-#yPBbRULPzyV3azQ7jg0bB0vxMKwuxlR8m/mYT90VuIFSR24822+YteNLq+lX8fMm
-#wZSYr/6Q4SQvqpC6iqvGvkSTyMO9W0El/3DpQ9IqwXNvNP4f79/l3foi/7Xbcpg0
-#eh7yXUK6+4u4v8NGGzA+SMfAj1CwndyUygajnoqytbKULwy4b1tN4P1HqK82MPEF
-#MwkplIVlLBf8TN7IVrOxQNI0h0sFjP0Phy+UhEyGNvgGJBuTvc4C8rdfU+qc5pqk
-#n2fP1Tt5Zzg37YAmIiZ1WBGwqHrA25TeNpc0gZQPe+YToW4ZdK87FcUd0xHNeVA8
-#YPNUH8rWFsYvoXkup7TODtTaGY/EvZ22C7TQOQ5wbryj0F3YQaAnZLB+i+pxq5Ak
-#JV/gtng6n5W/0+Qwjr/ms9TIsZT/T2Z+9WpklqUlGxKsuqkFyWvS0Cp0UaEOJJUp
-#tQ9akshTTuSXUnd4qYptbcCSw18627QG+FC8gISVOavBd3xf1q9G9XUQZtTLxBhQ
-#wg1oaOvbWD8lPBwv8sqwAQeEYStkt7ngv+7qDFZ1ySweQFM8QbI/7s6jpejVUR6W
-#S3UGWd4J93DodggwU6a+ZjJMgSHoGdW17GyIMtrxD+6XCvYyyx2bEMOYT8TPBn9H
-#n9pCtY0DNnYMeS1wIBExF6YJ8D7bxTOc9oQa/7/98OSMZd2joVkvXR5MZZZthf9r
-#aT2+p4GWiYc6nG7hu3xYIc9SYKOjMW/t/WT97w8/ZEzGgyil1fYBq4DLxn5+p6yP
-#vFkzVy6TjjrUZuTDB0zvz0pmSu1ApGmtEHJ8V4dGLwQbFA2tt73xNbyw9djKSp7R
-#9uFO5F4nk4avYU3I/VHphgxPi5xfXazwcsjObF59SLNra68WYS9Oi7tteCJgfPF1
-#wCbTT2+cNjaRk+qZDfh5do/iTQYJbRjQGBHlXq9BrIKo/otj/lve+5XgohsylsWn
-#wNjI5XcC3/IJHpq2MV/5o/r6axkyBofYL7Rbi+z8f0ZmmkocuwCbdiKsgp4fJpFR
-#vrgK6zKl6Vqnl+6or66qmtV/q8D5AbqOrOyRCEz86dNCvTapZOQi+8PtuvOYllnv
-#7yyFwD4JHdfkaYCW9NHRq/6yW2ZN/S2JeahAno1cHV2OWHz+LzVcSXvr4p/It7wl
-#Fu9HQuMgqF+x2psWxmlGA1qt4LntNcrT+wPYpEIuSM3r7vmXYXDpAlGAB3n6otVe
-#0jgdupGwoyr8GhuYvYv9gEll6GBhLOKjrVn/YnrJdvUIR73H8ujCzkHCCwTgf94A
-#oy95Ej+K0IjS51N0jek9JySOVTOImhDJ41J9N87VOiqR+rca6QCufxhGO4c011HR
-#E7nANnR8w5XvcwNIGjDnSxE105UNIJtyFWecswoyAV+G9q+dQS97VfXFlvbAI9gU
-#u2vwnwEFtOysOz19h9q5EvqpAtCkf88HzV6G0zY+mgf4z6BH1XBFKrXx99o1bgZC
-#mTEkSnu3v3U2rm7g23oknh9Jmvclye5mTp6QRDmQanJmx5/zSY4HRY5wm139KmMn
-#KGcb4WbWsNIk+M4PjzSFKbkGwg3n4JQIx6gmulZgsMdWRerozPfLsAWtsE0h4PhP
-#6kpY0xKecmFFwPxA4ppmTYFFhuT+2qiQpzySWheNdBjP0WPTSM+iPQI/sFnyiKMv
-#C/ibmOJ4PyhjymUwEUh9DLEkWthres9WMkAT8wcrwdSyPKXFWlAkzLYKoCkiKw4W
-#Vl3WjdJfFzVxR3azNC/G6g93sM/8syg9ep4UBp3GNr0GPOFoBUsMDk0PEFlrQ1gf
-#9fQAuYR/9GD2COM7xr0z/cRr7buFd3jYB5wI298Fq4q1P5nj5PZUMfkPSsSmWddb
-#Iow0E8iM6HMx1jTl9hfCaDf8RXqrC0/+4GGyn9yI/K3LOykAx6X6HXS32BXW30Ml
-#kfQnkqFdq5iqSz47ndDuirZJoMIoL7bJvK3pPoTXPj0Ce/jfwXVihcq+nAc9mUZN
-#v3SMmd0oBjVrzduPXk8/B+fs813VItqq/yQzzXCihk8LGo7yUhmdJ1/+X4xPuRWp
-#yI7/mqwKP8huBWR5jdcFAsu5RKZWnMH16hlizdbXDKUSWBRyrSaHD80/ERv79QnZ
-#6lbWIZiSYt/Q9YhTYzZdwNwMJY7EjL7ndWYV1LRk0EwJHjezYRaz3WDWKxqhj8lI
-#SZ3+3fWHjZK3f2etE9bHPBAaTmnJh8BCFC8GpKxnthTk/ufgUHyS9zQeMQmw4ymE
-#wtmm02oK+BjpgSvcg1VFnuObXnAioql/pc49+Mi8BUMMwzIBGO0a76nvPJOoBwid
-#a1G3OmDESJQAAqsS4NQeKLtjG2/esmqZ4yb216fHPwXLxZ8nkEYpOAHI+UZo4pDR
-#cL7jSQSyPanrQWH20LOdmYbJlwN13c9NFdt4dUr2fhgXork6/0zZzXIaNOP2WOgT
-#ZS5Qp6/8Wko/L6Sg33yF73jaesunaRnhyWNSwi7DB8hcwVep9fJzgDNPRluYLmkd
-#XDRUOG9y93g04aqZS0roQDU5x2h9SLaz8+d4e5Z0faCwc8/q/V0NX/jp6V3k0hI0
-#mZJUhm6wkn3aZww4YKuiMdxIc1jV+l1HPeJ6DcDhF2v0BNEn8mgRr+VJI04ijd0V
-#iJvwmQ3btr6qQRtExmy7yf2+TvZkeqhlz1JZ8iLbnEy5LgtlCBPTS3HSyhIe7xX8
-#fztmSFGQ3j21jBRq58Xh07qojTOVH08oV6MMSQ97Ha1MG28EQYYPNnZvgLS8x7ql
-#C7rzaNWHVClUGwJh+QaWQUFt/4nOKF/K7zshmaNpK9Atfh1n9s0yxDj0w7dbMbFF
-#2SArHlGeJQ3fbQL1HY7gt8b9h34L3e2EInE/yj2RPOiqlyyhtPz3Dzdeq0ntLiLr
-#1HdV5KTrVAQZkiTed8P0OYC/TC/GN1PQ4hCHIr8ShJncvgakSFOR63keiipQnenb
-#a6EdumfRLqeLJKBTR6SxefyAXA3kDb8saS3yiAcY4kdJ3f4Ab3kPNXfzppEIUb4j
-#8CZqxBRVCrGpyTC5dYsRcDqm9Jcw8/mlhR9gs8ZC55lTVMzqN7fJWqWMsxxyhMZw
-#zJ8+MBhD8wOhgdVJxMOLyRX/6WStS5xlSJxdFublA00frFyRSDzgeQPnXFoWoDgb
-#4MTZvBSE3zCkk6Eq8aC2OCEvOQ0fu2XESAGuyMfIGt0ux9xoPhmtLZXzwye6v3nu
-#k8qYV5j5dKWTJxDgBYuUFN8+E0Xao1WYSMuqrhpXVbFxA3TAgvpqj8C9xTdqe8I1
-#PVl8Lfp4vWCBk69GZQpZ8doDtKKdAU3O3qcIytUi1TR/u8JFFdsMddvc55Wmvpy1
-#rpArUW/qPD0Mxbi0ScqbexfAr/7ljL+BkWQU3f7IIh2wC8MwE54NbNCgzLSz2rRc
-#fnW101bkdX/wnrbyTuWlhcRp6wS7T6wqgstZWmAC8gasx8kgl5YE/CIAv33WU8nP
-#n2R5OE4uJinJxrW3MCIRnqoDaPmcxSGXyPBsghGr4fStHGi9CjryamRQm5xyc8Yl
-#PHNTFsUp85o/1Lu29WaCgCXSpe/sh+tNEbZRv8zDg9ZAz2LRhtyNVG5FbNsqX82m
-#xDeesoXfndBKPtDWuiNIEyD8vb8VY/5MtdcXn/fh8ATSZWRnowKe+/Mj+8o21MUG
-#FU84S2GQVMgbbwCNeT35Vqg689Bzdzjh7942o6A16X3m+gonZMXYXjqp8dYLlg+1
-#D2lc2yqb3GrCmZALVXgO6uuop0D6I32vPzyyGqUesH8SGuQZeNaZoBfqr0ysqxcZ
-#HiVzTz8KEBIuDVigIsEgr1qkpL4AcOAx5RBfuFgc4M2Yot3OcN+Tuvd00z9c9VRk
-#HYs5zuyEB5OzhggBID59L58Nw5tAXhCwo/M3eKuTSoOmZOfzC27x56FAsvK2ffBp
-#exz8Bb5fMtmoVGCSuaXUEb92hUFqqgLrmnMh8RrH6MqJFMY1nrJKmwj135l/yovH
-#zL0rE88F5PiuoqwSneqrRSgXCMLfZKEWOmsaCLKZBiklOYCntLnhEy5pe5iw5HGK
-#oLbd9AMVQVBZeH3z/AwiYHWhreQ0SovAwdPa4uPl/hMVLlVoaZjwBCeRkpiapbK2
-#5O70AAAAAAAAAAAHDhQdJC83Qw==
+#kJNKZ0QEniyn5/o+gcxldhH8Frsmv+ekJSdqnQvyqf9qbAuMsQqiSigDqOieab65
+#uGTCYIlzl/YyuJlw/k64i4u7/8NFeqvCKo35u9l+S9WrEuMKYeo9i7SLZ11qOzrh
+#pIlis/IPiI5sQJgogi67IdRTLr1odlqfMiHAxaujNyIB5DbVFYKGiSrjOs7+1jna
+#ZQiJT5S1kC7L/F4LsHuCtqdZhd/XJM7IBTfVCavOtq9AnJUZ9DMACZj0mSDfInTE
+#Z8Qt+aRs/FwI0yckv10XMNhZFtNj8T7txprgF8yhz7A1Tb63kzgu7jD4QkWlyWzA
+#beCMqbsHgFD0RUeEXRgmGS5YkjjRQKzX93TJYYeJRVCqCwxhnINC6AA+PZUffvnO
+#aRmL6Waz1eosKfG2K/5JI0WA1qP3TDxP+JPUB8mY42fUt458luBJdpVJzsHOL8JP
+#u/5sLGzqWzJdL7HnMFgB+apUExl3TOpPOFd4ZTboG2Or0c7OVkUJGFmY+dOVgb/I
+#I+45RgGHKtMtbQMvTo+eUMDxtX74d8qq73Fz4JhNO1uUMTi8NxqNc6tJlwPq/CUl
+#q3JcqljaWxEpIKkiI0yXBSQxwWdChdiV806X4npdZMKTc6i+M7YixOVR87GGWbxi
+#KihX44XHeyBrAPcD0QBiINZl2qQIxcaLEWrke/dUAkBEh9ALPeD1dGIr2VupWshy
+#AomlBvMaY9pI/awE8VKwRif2366/P2ChASnUb8N71OvTEYj6xZRwe487ZOp4lSS4
+#+6P1Q46SQmXVDmxE/tgXlR7/yDeFknv0nxBJnihJoP2Q6d21HGHRdJ2+Nx4DcIiW
+#5OUYjR85A2OrAHJ1q5Lrbe5Su0ZjwYR3HVwCE15Xxxda9/VnBZKVocBoqIZn6fYo
+#P+Z++BQQgLSSNm3jwV+MR0J02lXIWvLEcvVO0kja0JaPgzB4JhUQDCk5Vz6MsJab
+#+UmRXGRkub3kF4xsqxXV3Ln/+PCpFM2EaGQoYjr5qAVBtiYNxNmq8IUI6/IAiqoY
+#OX6nvr9RfA7EKq3RKvm17F6p81pknhnP8k7+b/u+AVT+QtAgWi2tZ15g1lp/+PlJ
+#36BEGPQj8NoJ2GaQAqFjWUiRo0lyQg6nmLbef14KXMEJqYfW8ZP3hPDrMTe7OJJN
+#DH3qeu/JgnxqJ+obNF+fylrGa1a5MmXNKSNF6CxyfITU0aA/rfEerWbCS2hQJb/a
+#r+hD9A0KcajULjbXJSJfeNTTrzhicoBUJZ9s97s/aqLRwy0ViQ55Dpgvh0lu6TVO
+#RGOwK7CtTsYNTiHiv6PURuMiOh6z6uQHeOD32+Lh8y9jXdj2pmTH+PVmw8YPMzFB
+#/m6WjX3GJ9uMVBAILYLtt8106G0MAdeTQFkBbrF0MSrEkzW7JgOrNgleBtOsWpB+
+#Ad0dHC5BJBdDlCgYSs0C1I/SOeaDLQdoQFh1WNRPzcV8+6Xd95eCSoDDQBjaDbe/
+#aE2hN4UHda/gOlpXFyMp2m8h9lYc1cRS6biO/+ZmdH4bMXXXaXO643UofBRxuoxN
+#ccBB6tShAzeTqjK5Kk80WpGjOFLNTvX7Z7crRNOfatMc+bsmFULEnmc4tdD01MQC
+#o9LioucZAB+CWghAYFfylozm/BXqZjZTFpOFkBZrNZiBVe1IA/cRce65mXNHXgqA
+#nUIWwtoAMTJ3nDNc2NFJ8jC+xv0xi6I5lR8zNb/Cbe3xzvzeITYLUn4ABzv1Mhpu
+#iiHv/Oaxtvy7Tp8KetS6eg32FHXn9ExonxfYbVZB37rbnjNBSnnSgREe3jiN0Xk2
+#cz/BZQHhkZQ8QxuUXVZfFuuk9e5o7n+PbPwGjWZ0OAuUX3AofKO2uxSc8xCyxGKp
+#zBicQC1Eflk7pXrAyAls8CdT1nMLWlqYVzbLr+jjrRy7Tu9S5oM0+F2uRp0tLNpp
+#sOc3REsOCS7TZRb7yTnEcuFcBrMj0VCoDhOW1EEFBfyjCDD+rS9P0G3nWdiTL4cy
+#o0eZJAw4CphOdv8qlNHRyAawQjqOAChAiMQ2RHvS+zwWudCnMDEusvUxQMheHYiC
+#FPeOSwI+U4/O+XlfzzKBYxesWdGk/whseTAp5DLQg4w5k/ibGNf1MMJ8vMOHVmnO
+#FEKiZnVe67dWtcHVzQ/GDr4BzC+3k4cSTcQsHjcX3cu1h/HmKnQLNFCMOZjBGimf
+#rgQ7DIii7Z8MmBCa4BFMxBlUHk9CMjVsnWoddbdLNnvgJHKmiv6krr7glA7Qs2mR
+#VcP8Ar0XJwDTGr6DU6y4MmtyURHLw8dS4w4wPwKSd+jlEyvJ1l1FzDdbuYJYAr8s
+#MTQ7rhqLLKh9ll+uAzRp5GbkBDR8BKOA6rvQTP3Yyc5iBUQ4+gIB+zmAWSDEE4Kx
+#2cx8li5iL9ccFKHLAcnNe5lvW448/MjRdOys+B5TeTN2VVVVFcb3rymfbGZtZ+im
+#orwlrw1bOmyJlTfDFYV4qAzIFHM/64qZ0dIGcJBR6V5QDljgnt7QOWDi1ckOzfk/
+#5eWzLkVpXJLDSBpx8Y2TEfnUF53En+LeWEUlpu9esbT6A2EHnMNBf6sAvtrHCsDZ
+#bIqjVBIV3m/VhoGpdZ8yjsfVDpYE8OFE5KjfQeTkDinUCA1ynB3hDHNOe7yNAvwl
+#B0fIROnLpRaaaIHbc2GrZ9n7EyXfKY9inasN28h8XcZi4kdXvB7PU3VO8lwpvt3k
+#/6NNwvveI5x52ZXlFfA3MHI3lsRQhRdCb1VYu25yMfJpuwynidjgXZ6VwyTCrnKI
+#XEcBd1uKj25rjgPI+5R4DvOKF5ippk7HPdyt5PuV8rt1jVzTEwzXhH2/gjuLU6Fd
+#ySBUT8GVgjo+A2gmBTETJ4NeFPv67w/RasBieiqpzE67Kg7xQHm3PnZUa6ASXaVp
+#X4AoplFzJz8HAQ6QkepUPB3lMzopjw4qWcXyhDhe3qmIerHygfTJMJegii1B50/m
+#b5f3yuAekPXnbyi6vh1ffGj91K820XU2puaJmo4MZMw3LebRjjOpDOrDiVjMiJa9
+#MD//MjCWOpOSBHoaL5laV9ehTGUCgTdUNsiHGJYbDwa/ALr6hjGjx3zhajV8f//4
+#6QX8fkuDA29aGRkCmhds4VZgijbmCzm3pbPsUzVMnKgX01qWjCInoLWBLJjuQC+N
+#pALa61BBHd/gkSjRKRTMoAk9Bw359YFEtz8E9EvMnrIyVWitBmcNj+OXpsq5hK9x
+#EBBLsB9X6+desI6fSRvehqe2hIqU4pzJMP+nWck7q24fEG4mZzjlO0QjkAJNaCRf
+#J/+Cj2f15zMXg3pfymngXIyILQU5BA/+nlgWLya/ovurfEeMS6u41CY5yOHUvKRs
+#xAtsxmT2rkUhMXNvCrVqlmMHnXzCPIJ16V1sVAVW+E9RUJ1q2Qh7qT1kCiEsNH7O
+#owDKTnGX3F83m8UJpR34lYooFi8uWGoYcho+Ehz7m41+cZPlUw2dPxx3V+XgI722
+#vpw/+ACNa4K5IBJ4bEQBVrCsNgIvuOPsiiwO2Sj7NDZpyvPqaB7CtDq+3eS+QP0D
+#GiokLYxjTZxt9HXJdHwvmas26BOEawkvBhm8AmbuFPxTGlkde6w2WXaHmyco8iLt
+#HNRMwElk6OG3HWiVpgSsknO/0fk1Ol8qEaMJtm3k18kI0BgcNPdoIw6B2eB3XSre
+#fFiiLjZnH2NGdFALF0RTQcWmsM+5WLQexyzaWiBQrxgkjsxewTjPWYlXdy0kc3Bo
+#knnXNwCR5ig66twOamX4hp1B9xCoq8l8cmDAiJngOtJSyinuravPqF8GOJGVhui3
+#yryIfw0zH//E7gtz+OyJJK8RmwRjndHWxmXb09JeMA9UXfin6rlKX8SR5EA9CTZZ
+#oJPBNDjy/T0a8qlQi9OhECUdw69k8BBU5PIppsWYT2FcoYxA1PQu4po86vSycD1K
+#/6diqexCDwejeyA7gHGKb3BYb5G+SIuGXfgc52LQx1s3NQBqwXWCkleZgxVvEiG6
+#t7JRtVWC4cqhXBSskASJe1+1xKTfCd3zvSC0WoiNO5TOXsFXrGLFxLCgN4h8xmbP
+#DqKNW3DnBKez0V9qgkMzVKSaoEyagh5DP/WtyIw16k8nBbqfqETAF9zP1XTd5IGg
+#5TGeoA+74dcm8tAWtdgSxhXzECBpc+Jm1xQYFaSlmc8ZYaAoQe6XXfQ9Nhi0YS23
+#qe+y8fRJIOuaQseYIxXkPqHAn3yPVfxXJP0i6s2hcBMsNlj1eAb3mYLN21CpLDsr
+#Z37fwT2+90RvFIG087iZuqnQNug5NUn9P++CaXLpIfFFOUfeIVj1oimfICqnIFcp
+#SKfUYyl3WcUklcAv2mW6ikDiFz8udFPO/DTYhUopA3xO/QinS3D6dXIx5WnQ+3fL
+#0d1RPM8ecivH1Xv6W5ZWzTkfXYg1vaIfQDnbjLfBBT/e/d5xSnjA2GvTVax/rPIl
+#POQK3xLoJ3DJ+EAJ/Lv698IK6rNEYH1jj0hGaI/kz033Fkn3zRQrOj4uobmOyHih
+#1HfZXKKVCcuAtQaQ1WkQ/pzpNuP4Wus0LMl/khA1/R7Oo+y6zO1Zh1stpV7HwVL1
+#37zjrjo9JT7lH8xYb6CTPwXvAyJrA9Kg6PcW0YqyoPj3kpgkpfjzxM9TYDNumHFk
+#GHJ03KU0sW3xqPiZWgyjV9Rd9AQmbG3seFdx6dC3j5O/zi9nlW0o+j8pkHtS2Vyg
+#CIYs0zoK7dPpJI0ribcfTurgjLt7oKke/1OcZJL/H7jYh9XWouQHuhfyagCKTy2N
+#Q0MqK+fxMMGOTco3JnJ1YLPecjC6QuJzpQl/sEQGhbh7W5t54/cSiOXuGKg8w8pv
+#zylhbv1iV8ozqMyKFvStWRBQGEVyYsiCeSv9cI4o17o0P9AUf/4Ioh22ysdaZGPG
+#N6U6MyJaJj8qCgp3e+XArTH6n3fyQCXZQMykYfvLFNRcDuPzgNaqgLqSaiiwIV2H
+#zlgQp8defp8MJE/+bKg/zUNlPvCDh5d8oDxX7SfZDCYw/hJVa8tNKKI5OP3XaT+D
+#Dz6ttisM7SKQ0fDV6HjjCkrj2+2jdh6RLgSToVka7kLaEJgkQmmbmUQfCpfA6mFe
+#h8X2LABTpCdjQfYurVmu9b9ObZLvl+bhOXnHjxPId4BErliREn9lI/M4kcGhi2kO
+#qo9iBN4GChBRGx4jErMA9fpULk02YXspWvPsn3qt8ALFA3u40bF8ub4Z/j0U195o
+#UwaCk41AA6FVhefIcBP/CSadFGXdb5eX1BJnfibJw6eEOqdlKi3hx/OCOX8okYk9
+#CurFw6Aj9slXi+0iIJ9AJVKQX7Cge+S3j77eokHA+lDObIUb9QwYbtvRMwX6vxJ8
+#E7vEqTvbPqZSuRj3Qg7whogGwS5viaP8z7WPIg1emyopJYcgz1QLtEe/c2p6/y+7
+#gSn0BH1XSM6tT8LzXscTQgSvg28yKa2aBZVXHXB+0F1k3OGNodmbl75yjGGptKym
+#EaKKHvH9Lg3WEzMziaYqvVPv1OSDPHr9FB2I/nJxqN3WiuFRUrnvDNAyrAQ3Qysy
+#KUSdIKMk24FRs0/7VnQRHaDw8LJZre6eGvTTxxu2aSy/sOLQB34YRid+46nR+3Sl
+#iaKfpk+JLlxHzLX8h+sW7AEWK1S/NC535Vt2Nq31uMXX1XBDgeEsDiVdKZSgjVjO
+#tOEYCtWNV0MpJJYoPzb/bFXDDJbo//01jfULbniLP1jVg0YfgXnASwINzdmxZJxG
+#ol+a453l7/k/oZp4PUcM5bss1s9LUo2mh6Df8hWod8449bRFNshJuIFZFiVQCjBk
+#xsGAKsLlYMGJeKvYEDZbklpRqrgEtxn5Sn30TB/CnRNYGSju0k1N/3QHlt37rmno
+#JDCNAojUw5jMWYsh88ixrxk7YfRyqjeNOSCPROWva7CS1b6yKe9ts0Gy6xwOoD3+
+#jGo3s8Ip7Z+0TgAtRsFS0hbrPLHyR/KPGd9OJ/wCY3I8gJ+bViepgbTXZQ+NWvpr
+#K0ivHnLTYK/fXynwg2bcFvUZSOea+HIKSHVngilcKIk44XKrv0T1+q09RPR1vw0T
+#t7Lq9eBO8x4asavyRVrNNJfbtFLeIeVMUFwOi0bXV3ADPnD/Q1ycAQIrSn+FkbvG
+#8vYEJ3G+4luJtvcUGh+lqdwgOFV+t9ToJrO9yuX+AAAAAAAAAAAAAAAAAAAAAAAA
+#AAAAAAAAAAAAAAAEBxIXGyEoLg==
 #-----END ML-DSA-87 SIGNATURE-----
 #-----BEGIN SIGNATURE-----
-#MGYCMQCB6JNC27HoVB264NCPiQOt8vkjxGe0BspOViZOBLoXN+NHbkxcY9h5ONnZ
-#D2h9FJICMQDvxwYotmtwoJ95hYmAqAR3rHJ7oTJnXjTVdWa0o+ceZbKREOfCSd3l
-#Ud7ByRpkQZE=
+#MGUCMQDUEtetp3Ksk1CIgZb4B0+D3NYFxQ0bIb3t8ZwtQxK9uuONt+JlF3jAOHHJ
+#3VUOiNwCMGRtx+YdaaVdGuL/bHjZ5kB4zf6Os7h9qnozcpoyDBRXstfVN2SuLIqF
+#6Vv6bUIhzw==
 #-----END SIGNATURE-----
