@@ -10,8 +10,8 @@ v2.4.3    - (TBD)
             stand by as the Astreae/Kairos add-in's author continues to belittle, name-call, terrorize and
             threaten other SNB members, while continuing to leverage extraordinary amounts of pressure while
             having zero patience or empathy for those learning what it takes to help bring better security
-            controls to their tools. I am no longer entertaining any of this or supporting any of this
-            author's add-in scripts. 
+            controls to their tools. I will not entertain any of this, nor will I be supporting any of this
+            author's add-in scripts now or in the future. 
             
 v2.4.2    - (December 23, 2026)
           - PATCH: Updates are now installed only when their signature is verified. Unsigned downloads, or
