@@ -1,9 +1,9 @@
 #!/bin/sh
 # ============================================================================================================================
 # iocmon.sh - Asus-Merlin Firmware Security-Intelligence Monitor
-# Version: 2.4.4
+# Version: 2.5.2
 # Sibling to BACKUPMON, STUNMON, TAILMON, VPNMON-R3, RTRMON, KILLMON, ECLIPSEMON, WXMON and PWRMON
-# Last Updated: 2026-Dec-27
+# Last Updated: 2026-Dec-31
 # ============================================================================================================================
 #
 # Description:
@@ -26,8 +26,11 @@
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/ips.txt                     : canonical combined IP/netblock indicator list
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/domains.txt                 : canonical combined domain indicator list
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/qfeeds_ips.txt/_domains.txt : Q-Feeds bare indicator lists (matched by streaming)
+#   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/stamus_phishing.txt         : Stamus newly registered brand-lookalike domains
+#   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/stamus_entropy.b64, .idx    : Stamus entropy list, kept base64 and sorted, with its block index
+#   /tmp/iocmon_stamus_seen, _hits, _recent                             : entropy-list lookups already made, their matches, and recent ones per device (RAM)
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/hashes.txt                  : canonical combined file-hash indicator list
-#   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/*.raw                       : per-source raw downloads (urlhaus.raw = abuse.ch CSV export, urlhaus_payloads.raw = payload JSON, netapi_ips.raw/netapi_domains.raw = NetAPI lists)
+#   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/*.raw                       : per-source raw downloads (urlhaus.zip = abuse.ch's full CSV export, urlhaus_payloads.raw = payload JSON, netapi_ips.raw/netapi_domains.raw = NetAPI lists)
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/meta/                       : per-source conditional-GET timestamp markers
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/meta/skynet_import.hash     : last-imported Skynet IP list hash, so an unchanged list skips the re-push
 #   /tmp/mnt/<extdrivelabel>/iocmon.d/feeds/skynet_import.txt           : the IP list IOCMON last imported into Skynet, to tell its blocks from Skynet's own
@@ -129,7 +132,7 @@ doScriptUpdateFromAMTM=true
 
 # -------------------------------------------------------------------------------------------------------------------------
 # Static Variables - please do not change
-version="2.4.4"
+version="2.5.2"
 apppath="/jffs/scripts/iocmon.sh"  # this script's own deployed path
 addonsdir="/jffs/addons/iocmon.d"  # JFFS-side control/config directory
 config="/jffs/addons/iocmon.d/iocmon.cfg"  # persisted key=value config file
@@ -151,11 +154,17 @@ httpdseenfile="/jffs/addons/iocmon.d/httpd_seen.db"  # ledger of httpd auth-fail
 authseenkeep=500  # lines each ledger still remembers after they leave syslog.log, so one that comes back isn't counted again
 drivestatefile="/tmp/iocmon_drivestate"  # last external drive state logged (ok/missing/readonly), so each change logs once across IOCMON processes
 drivenotifyfile="/tmp/iocmon_drivenotify"  # drive state changes waiting for their email, sent by the main loop or a cron one-shot
+stamusseenfile="/tmp/iocmon_stamus_seen"  # names already looked up in the current entropy list, after that list's END line (RAM)
+stamushitsfile="/tmp/iocmon_stamus_hits"  # entropy-list domains found so far (RAM)
+stamusrecentfile="/tmp/iocmon_stamus_recent"  # "epoch|device|domain" entropy-list lookups of the last minutes (RAM)
+stamusburst=5                   # different entropy-list domains from one device that raise a Warning
+stamusburstsecs=600             # within this many seconds
+stamusscanover=500              # above this many names, read the whole entropy list once instead of one block per name
 seenalertsramfile="/tmp/iocmon_seen_alerts.db"  # alert dedup records kept in RAM while the drive's state folder can't be written
 skynetimportlimit=900  # seconds a Skynet import may run before IOCMON stops it
 skynetremovelimit=180  # seconds one Skynet rule removal may run before IOCMON stops it
 feedslockwarnmins=60  # minutes after which a skipped refresh logs the running one as possibly stuck
-webuiversion="1.7.3"  # web interface page version this script expects
+webuiversion="1.7.4"  # web interface page version this script expects
 webuirecentdays=14  # days of each log published for the page's normal view
 webuirecentrows=2000  # most rows of each log published for the normal view
 webuifullrows=20000  # most rows loaded by Full History
@@ -231,6 +240,10 @@ urlhausapikey=""                # abuse.ch Auth-Key from auth.abuse.ch (one key 
 enableqfeeds=0                  # enable the Q-Feeds OSINT IP/domain feed source (needs an API token)
 qfeedsapikey=""                 # Q-Feeds API token from tip.qfeeds.com (free Community license works)
 qfeedshrs=24                    # Q-Feeds refresh cadence in hours (the free feed only changes about daily)
+enablestamus=0                  # enable the Stamus newly registered domains feed (30-day phishing list, needs a free key)
+stamusapikey=""                 # Stamus key from stamus-networks.com, part of the download address
+stamushrs=24                    # Stamus refresh cadence in hours (the lists are rebuilt daily)
+stamusentropy=0                 # also check the much larger, noisier 14-day Stamus entropy list, at Info severity
 enableabuseipdb=0               # look up each flagged public IP in AbuseIPDB's /api/v2/check reputation endpoint (needs an API key)
 abuseipdbapikey=""              # AbuseIPDB API key from abuseipdb.com (free tier = 1,000 checks/day)
 abuseipdbcachehrs=24            # hours a cached AbuseIPDB result is reused before the same IP is looked up again
@@ -1788,6 +1801,10 @@ saveconfig()
     echo 'enableqfeeds='$enableqfeeds
     echo 'qfeedsapikey="'"$qfeedsapikey"'"'
     echo 'qfeedshrs='$qfeedshrs
+    echo 'enablestamus='$enablestamus
+    echo 'stamusapikey="'"$stamusapikey"'"'
+    echo 'stamushrs='$stamushrs
+    echo 'stamusentropy='$stamusentropy
     echo 'enableabuseipdb='$enableabuseipdb
     echo 'abuseipdbapikey="'"$abuseipdbapikey"'"'
     echo 'abuseipdbcachehrs='$abuseipdbcachehrs
@@ -2351,10 +2368,10 @@ setupapikeyinfo()
 {
   setupbanner "4. Optional API Keys" \
     "Some optional IOCMON services need a free API key: the URLhaus and ThreatFox feeds (one abuse.ch Auth-Key from ${CGreen}auth.abuse.ch${CClear} works" \
-    "for both), the Q-Feeds feed (a token from ${CGreen}tip.qfeeds.com${CClear}) and AbuseIPDB reputation checks (a key from ${CGreen}abuseipdb.com${CClear}). To use one, sign" \
-    "up on its site, create an API key, then open Configuration Menu item 2 (Feed Sources, Reputation, API Keys and Lookups), switch the" \
-    "service on and paste the key into its key field. Until then, IOCMON uses its keyless feeds: Feodo Tracker, Spamhaus DROP/EDROP" \
-    "and NetAPI."
+    "for both), the Q-Feeds feed (a token from ${CGreen}tip.qfeeds.com${CClear}), the Stamus newly registered domains feed (a key from ${CGreen}stamus-networks.com${CClear})" \
+    "and AbuseIPDB reputation checks (a key from ${CGreen}abuseipdb.com${CClear}). To use one, sign up on its site, create an API key, then open Configuration" \
+    "Menu item 2 (Feed Sources, Reputation, API Keys and Lookups), switch the service on and paste the key into its key field. Until then," \
+    "IOCMON uses its keyless feeds: Feodo Tracker, Spamhaus DROP/EDROP and NetAPI."
   read -rsp $'Press any key to continue...\n' -n1 key
 }
 
@@ -4402,17 +4419,18 @@ feedkeycell()
 
 feedsaveconfig()
 {
-  local pendqf="$enableqfeeds" pendaipdb="$enableabuseipdb" penduh="$enableurlhaus" pendtf="$enablethreatfox"
+  local pendqf="$enableqfeeds" pendaipdb="$enableabuseipdb" penduh="$enableurlhaus" pendtf="$enablethreatfox" pendst="$enablestamus"
   [ -z "$qfeedsapikey" ] && enableqfeeds=0
+  [ -z "$stamusapikey" ] && enablestamus=0
   [ -z "$abuseipdbapikey" ] && enableabuseipdb=0
   [ -z "$urlhausapikey" ] && enableurlhaus=0
   [ -z "$threatfoxapikey" ] && enablethreatfox=0
   saveconfig
-  enableqfeeds="$pendqf"; enableabuseipdb="$pendaipdb"; enableurlhaus="$penduh"; enablethreatfox="$pendtf"
+  enableqfeeds="$pendqf"; enableabuseipdb="$pendaipdb"; enableurlhaus="$penduh"; enablethreatfox="$pendtf"; enablestamus="$pendst"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# feedkeylessrevert switches Q-Feeds/AbuseIPDB back off on leaving menu 2 if either was switched on but no key was entered
+# feedkeylessrevert switches a keyed feed or AbuseIPDB back off on leaving menu 2 if it was switched on but no key was entered
 
 feedkeylessrevert()
 {
@@ -4422,6 +4440,7 @@ feedkeylessrevert()
   [ -z "$urlhausapikey" ] && enableurlhaus=0
   [ -z "$threatfoxapikey" ] && enablethreatfox=0
   [ -z "$qfeedsapikey" ] && enableqfeeds=0
+  [ -z "$stamusapikey" ] && enablestamus=0
   [ -z "$abuseipdbapikey" ] && enableabuseipdb=0
   saveconfig
   echo ""
@@ -4437,6 +4456,7 @@ keylessfeeds()
   [ "$enableurlhaus" -eq 1 ] && [ -z "$urlhausapikey" ] && list="URLhaus"
   [ "$enablethreatfox" -eq 1 ] && [ -z "$threatfoxapikey" ] && list="${list:+$list, }ThreatFox"
   [ "$enableqfeeds" -eq 1 ] && [ -z "$qfeedsapikey" ] && list="${list:+$list, }Q-Feeds"
+  [ "$enablestamus" -eq 1 ] && [ -z "$stamusapikey" ] && list="${list:+$list, }Stamus"
   [ "$enableabuseipdb" -eq 1 ] && [ -z "$abuseipdbapikey" ] && list="${list:+$list, }AbuseIPDB"
   echo "$list"
 }
@@ -4477,6 +4497,7 @@ migratefeedkeys()
   [ -z "$urlhausapikey" ] && enableurlhaus=0
   [ -z "$threatfoxapikey" ] && enablethreatfox=0
   [ -z "$qfeedsapikey" ] && enableqfeeds=0
+  [ -z "$stamusapikey" ] && enablestamus=0
   [ -z "$abuseipdbapikey" ] && enableabuseipdb=0
   saveconfig
   echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: $reverted switched off - an API key is now required (abuse.ch no longer offers keyless URLhaus/ThreatFox downloads). Set it under Configuration Menu 2." >> "$logfile"
@@ -4582,16 +4603,28 @@ lookupipfeeds()
 
 lookupdomainfeeds()
 {
-  local d="$1" qf="$feedsroot/qfeeds_domains.txt"
+  local d="$1" qf="$feedsroot/qfeeds_domains.txt" sf="" t="/tmp/iocmon_stamuslk.$$" e
+  if [ "$enablestamus" -eq 1 ]; then
+    [ -s "$feedsroot/stamus_phishing.txt" ] && sf="$feedsroot/stamus_phishing.txt"
+    if [ "$stamusentropy" -eq 1 ]; then
+      echo "$d" > "$t"
+      stamusfind "$t" | while read -r e; do
+        if [ "$e" = "$d" ]; then printf 'E|'; else printf 'P|'; fi
+        echo "$e|stamus-entropy|newly registered domain with a long or random-looking name"
+      done
+      rm -f "$t"
+    fi
+  fi
   set --
   [ -s "$feedsroot/domains.txt" ] && set -- "$@" "$feedsroot/domains.txt"
   [ -s "$qf" ] && set -- "$@" "$qf"
+  [ -n "$sf" ] && set -- "$@" "$sf"
   [ "$#" -gt 0 ] || return 0
-  awk -F'|' -v d="$d" -v qf="$qf" '
+  awk -F'|' -v d="$d" -v qf="$qf" -v sf="$sf" '
     BEGIN { n = split(d, l, "."); for (i = 2; i < n; i++) { p = l[i]; for (j = i + 1; j <= n; j++) p = p "." l[j]; par[p] = 1 }; dl = length(d) }
     {
       e = $1; sub(/\r$/, "", e)
-      if (FILENAME == qf) { s = "qfeeds"; f = "osint-domain" } else { s = $2; f = $3 }
+      if (FILENAME == qf) { s = "qfeeds"; f = "osint-domain" } else if (FILENAME == sf) { s = "stamus-phishing"; f = "newly registered domain that looks like a known brand" } else { s = $2; f = $3 }
       if (e == d) print "E|" e "|" s "|" f
       else if (e in par) print "P|" e "|" s "|" f
       else if (length(e) > dl && substr(e, length(e) - dl) == "." d) print "S|" e "|" s "|" f
@@ -4625,9 +4658,9 @@ EOF
 lookupurlhausraw()
 {
   local out total online first last threats tags rest ln
-  [ "$enableurlhaus" = "1" ] && grep -q '^"[0-9]' "$feedsroot/urlhaus.raw" 2>/dev/null || return 0
-  grep -qF "$1" "$feedsroot/urlhaus.raw" || return 0
-  out="$(awk -v h="$1" '
+  [ "$enableurlhaus" = "1" ] && { [ -s "$feedsroot/urlhaus.zip" ] || [ -s "$feedsroot/urlhaus.raw" ]; } || return 0
+  inlinestatus "Searching the URLhaus records"
+  out="$(urlhauscsv | grep -F "$1" | awk -v h="$1" '
     /^"[0-9]/ {
       line = $0; sub(/\r$/, "", line); sub(/^"/, "", line); sub(/"$/, "", line)
       if (split(line, f, /","/) < 7) next
@@ -4645,7 +4678,8 @@ lookupurlhausraw()
       if (n == 0) exit
       print n "\037" on + 0 "\037" first "\037" last "\037" thr "\037" tags
       for (i = 1; i <= n && i <= 5; i++) print rec[i]
-    }' "$feedsroot/urlhaus.raw")"
+    }')"
+  printf '\33[2K\r'
   [ -n "$out" ] || return 0
   IFS="$(printf '\037')" read -r total online first last threats tags <<EOF
 $(echo "$out" | head -n 1)
@@ -4767,7 +4801,7 @@ lookupreputation()
   local ip="$1" what="$2" rec rip epoch score total users last cc cname usage isp domain tor wl hostnames cats color
   lookupsection "AbuseIPDB Reputation"
   if [ "$enableabuseipdb" != "1" ] || [ -z "$abuseipdbapikey" ]; then
-    lookuprow "AbuseIPDB" "off - switch it on with item 12 and set its key with item 13" "$CDkGray"; return
+    lookuprow "AbuseIPDB" "off - switch it on with item 16 and set its key with item 17" "$CDkGray"; return
   fi
   if [ "$what" = "domain" ]; then
     ip="$(dnsreplyip "$1")"
@@ -4896,10 +4930,10 @@ vlookupindicator()
     echo -e "${InvGreen} ${CClear} and an optional AbuseIPDB check. A URL or a defanged entry such as hxxp://evil[.]com/path is reduced to its host. Feeds are IPv4 only.${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo -e "${InvGreen} ${CClear}"
-    if [ -z "$feedsroot" ] || { [ ! -s "$feedsroot/ips.txt" ] && [ ! -s "$feedsroot/domains.txt" ] && [ ! -s "$feedsroot/qfeeds_ips.txt" ] && [ ! -s "$feedsroot/qfeeds_domains.txt" ]; }; then
+    if [ -z "$feedsroot" ] || { [ ! -s "$feedsroot/ips.txt" ] && [ ! -s "$feedsroot/domains.txt" ] && [ ! -s "$feedsroot/qfeeds_ips.txt" ] && [ ! -s "$feedsroot/qfeeds_domains.txt" ] && [ "$(stamuscount)" -eq 0 ]; }; then
       echo -e "${InvGreen} ${CClear} ${CYellow}No feed lists are available yet (the drive is not mounted, or no feed has downloaded). Use (F) on the main screen to refresh them.${CClear}"
     else
-      echo -e "${InvGreen} ${CClear} Searching ${CGreen}$(cat "$feedsroot/ips.txt" "$feedsroot/qfeeds_ips.txt" 2>/dev/null | wc -l | tr -d ' ')${CClear} IP/netblock and ${CGreen}$(cat "$feedsroot/domains.txt" "$feedsroot/qfeeds_domains.txt" 2>/dev/null | wc -l | tr -d ' ')${CClear} domain entries, feeds last updated ${CGreen}$(feedsoldestfetch)${CClear} (oldest)."
+      echo -e "${InvGreen} ${CClear} Searching ${CGreen}$(cat "$feedsroot/ips.txt" "$feedsroot/qfeeds_ips.txt" 2>/dev/null | wc -l | tr -d ' ')${CClear} IP/netblock and ${CGreen}$(( $(cat "$feedsroot/domains.txt" "$feedsroot/qfeeds_domains.txt" 2>/dev/null | wc -l | tr -d ' ') + $(stamuscount) + $(stamuscount entropy) ))${CClear} domain entries, feeds last updated ${CGreen}$(feedsoldestfetch)${CClear} (oldest)."
     fi
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
@@ -4937,11 +4971,12 @@ vfeedsources()
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} Please choose from the various options below to toggle an IoC feed source on or off, or to set its API key. Feodo, Spamhaus and NetAPI${CClear}"
     echo -e "${InvGreen} ${CClear} need no key, and NetAPI's compromised-domain list gives DNS watch its coverage out of the box. URLhaus and ThreatFox each need a free${CClear}"
-    echo -e "${InvGreen} ${CClear} abuse.ch Auth-Key (one key from auth.abuse.ch works for both) and Q-Feeds needs a token; each key field becomes active once its feed is${CClear}"
-    echo -e "${InvGreen} ${CClear} switched on. The optional AbuseIPDB reputation check (items 12-17) looks up the public IP behind each conntrack, DNS, dropbear or httpd${CClear}"
-    echo -e "${InvGreen} ${CClear} alert as it is raised, and adds its abuse score, report history, top report categories, country, ISP and usage type to the dashboard,${CClear}"
-    echo -e "${InvGreen} ${CClear} the Reputation log ([U]), the IoC log and alert emails. Under Research, (L) looks up any IP or domain in the downloaded feeds and${CClear}"
-    echo -e "${InvGreen} ${CClear} shows all they hold about it.${CClear}"
+    echo -e "${InvGreen} ${CClear} abuse.ch Auth-Key (one key from auth.abuse.ch works for both), Q-Feeds needs a token and the Stamus feed a free key; each key field${CClear}"
+    echo -e "${InvGreen} ${CClear} becomes active once its feed is switched on. The Stamus feed (items 12-15) holds newly registered domains that look like known brands,${CClear}"
+    echo -e "${InvGreen} ${CClear} checked by DNS watch. The optional AbuseIPDB reputation check (items 16-21) looks up the public IP behind each conntrack, DNS,${CClear}"
+    echo -e "${InvGreen} ${CClear} dropbear or httpd alert as it is raised, and adds its abuse score, report history, top report categories, country, ISP and usage type${CClear}"
+    echo -e "${InvGreen} ${CClear} to the dashboard, the Reputation log ([U]), the IoC log and alert emails. Under Research, (L) looks up any IP or domain in the${CClear}"
+    echo -e "${InvGreen} ${CClear} downloaded feeds and shows all they hold about it.${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo -e "${InvGreen} ${CClear}"
     urlhauskeydisp="<none - required for URLhaus>"
@@ -4950,6 +4985,8 @@ vfeedsources()
     [ -n "$threatfoxapikey" ] && apikeydisp="<set>"
     qfkeydisp="<none - required for Q-Feeds>"
     [ -n "$qfeedsapikey" ] && qfkeydisp="<set>"
+    stkeydisp="<none - required for Stamus>"
+    [ -n "$stamusapikey" ] && stkeydisp="<set>"
     aipdbkeydisp="<none - required for AbuseIPDB>"
     [ -n "$abuseipdbapikey" ] && aipdbkeydisp="<set>"
     resolvestateroot
@@ -4963,14 +5000,17 @@ vfeedsources()
     echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 8)${CClear} : "; padright "General Feed refresh (hours)" 30; echo -e ": ${CGreen}$feedupdatehrs${CClear}"
     echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 9)${CClear} : "; padright "Q-Feeds (OSINT IP/domain)" 30; echo -e ": $(booleantoyesno "$enableqfeeds")$(feedkeycell "(10)" "Q-Feeds API Key" "$qfkeydisp" "$enableqfeeds")"
     menurow "(11)" "Q-Feeds refresh (hours)" "${CGreen}$qfeedshrs${CClear}" 30 "$enableqfeeds"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(12)${CClear} : "; padright "Stamus New Domains (phishing)" 30; echo -e ": $(booleantoyesno "$enablestamus")$(feedkeycell "(13)" "Stamus API Key" "$stkeydisp" "$enablestamus")"
+    menurow "(14)" "Stamus refresh (hours)" "${CGreen}$stamushrs${CClear}" 30 "$enablestamus"
+    menurow "(15)" "  Also check entropy list" "$(booleantoyesno "$stamusentropy")" 30 "$enablestamus"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} ${CWhite}Reputation Checks${CClear}"
     echo -e "${InvGreen} ${CClear}"
-    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(12)${CClear} : "; padright "AbuseIPDB reputation check" 30; echo -e ": $(booleantoyesno "$enableabuseipdb")$(feedkeycell "(13)" "AbuseIPDB API Key" "$aipdbkeydisp" "$enableabuseipdb")"
-    menurow "(14)" "  Cache lifetime (hours)" "${CGreen}$abuseipdbcachehrs${CClear}" 30 "$enableabuseipdb"
-    menurow "(15)" "  Report age window (days)" "${CGreen}$abuseipdbmaxage${CClear}" 30 "$enableabuseipdb"
-    menurow "(16)" "  Daily lookup ceiling" "${CGreen}$abuseipdbdailymax${CClear}" 30 "$enableabuseipdb"
-    menurow "(17)" "  Max lookups per scan cycle" "${CGreen}$abuseipdbcyclemax${CClear}" 30 "$enableabuseipdb"
+    echo -en "${InvGreen} ${CClear} ${InvDkGray}${CWhite}(16)${CClear} : "; padright "AbuseIPDB reputation check" 30; echo -e ": $(booleantoyesno "$enableabuseipdb")$(feedkeycell "(17)" "AbuseIPDB API Key" "$aipdbkeydisp" "$enableabuseipdb")"
+    menurow "(18)" "  Cache lifetime (hours)" "${CGreen}$abuseipdbcachehrs${CClear}" 30 "$enableabuseipdb"
+    menurow "(19)" "  Report age window (days)" "${CGreen}$abuseipdbmaxage${CClear}" 30 "$enableabuseipdb"
+    menurow "(20)" "  Daily lookup ceiling" "${CGreen}$abuseipdbdailymax${CClear}" 30 "$enableabuseipdb"
+    menurow "(21)" "  Max lookups per scan cycle" "${CGreen}$abuseipdbcyclemax${CClear}" 30 "$enableabuseipdb"
     menurow "  |-" "  Lookup(s) used today" "${CGreen}$(abuseipdbusedtoday) of ${abuseipdbdailymax}${CClear}" 30 "$enableabuseipdb"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} ${CWhite}Research${CClear}"
@@ -4981,7 +5021,7 @@ vfeedsources()
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}-----------------------------------------------------------------------------------------------------------------------------------------${CClear}"
     echo ""
-    read -p "Please select? (1-17, L=Lookup, e=Exit): " selfeed
+    read -p "Please select? (1-21, L=Lookup, e=Exit): " selfeed
     case "$selfeed" in
       1) if [ "$enablefeodo" -eq 1 ]; then enablefeodo=0; else enablefeodo=1; fi; feedsaveconfig ;;
       2) if [ "$enablespamhaus" -eq 1 ]; then enablespamhaus=0; else enablespamhaus=1; fi; feedsaveconfig ;;
@@ -5017,9 +5057,31 @@ vfeedsources()
       11) [ "$enableqfeeds" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${qfeedshrs}${CClear}"
           read -p "New Q-Feeds refresh interval in hours (>=1, blank to keep current): " val
           [ -n "$val" ] && { validateint "$val" 1 && qfeedshrs="$val" && feedsaveconfig; }; } ;;
-      12) if [ "$enableabuseipdb" -eq 1 ]; then enableabuseipdb=0; else enableabuseipdb=1; fi
+      12) if [ "$enablestamus" -eq 1 ]; then enablestamus=0; stamusclearfiles; feedsaveconfig
+          else
+            enablestamus=1; feedsaveconfig
+            if [ "$enablednswatch" -ne 1 ]; then
+              echo ""
+              echo -e "${CYellow}DNS watch is off, so these domains won't be checked until you turn it on (Configuration Menu ${advsettingsmenunum}.2, item 1).${CClear}"; sleep 4
+            fi
+          fi ;;
+      13) [ "$enablestamus" -eq 1 ] && { echo ""; read -r -p "Enter Stamus key (blank to clear): " val
+          case "$val" in
+            "") stamusapikey=""; enablestamus=0; stamusclearfiles
+                echo ""
+                echo -e "${CYellow}Key cleared - the Stamus feed has been switched off.${CClear}"; sleep 3 ;;
+            *[!A-Za-z0-9]*) echo ""; echo -e "${CRed}A Stamus key holds only letters and digits - enter just the key, not the whole address. Nothing was changed.${CClear}"; sleep 4 ;;
+            *) stamusapikey="$val" ;;
+          esac
+          feedsaveconfig; } ;;
+      14) [ "$enablestamus" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${stamushrs}${CClear}"
+          read -p "New Stamus refresh interval in hours (>=1, blank to keep current): " val
+          [ -n "$val" ] && { validateint "$val" 1 && stamushrs="$val" && feedsaveconfig; }; } ;;
+      15) [ "$enablestamus" -eq 1 ] && { if [ "$stamusentropy" -eq 1 ]; then stamusentropy=0; stamusclearfiles entropy; feedsaveconfig
+          elif stamusentropywarning; then stamusentropy=1; feedsaveconfig; fi; } ;;
+      16) if [ "$enableabuseipdb" -eq 1 ]; then enableabuseipdb=0; else enableabuseipdb=1; fi
           feedsaveconfig ;;
-      13) [ "$enableabuseipdb" -eq 1 ] && { echo ""; read -p "Enter AbuseIPDB API key (blank to clear): " abuseipdbapikey
+      17) [ "$enableabuseipdb" -eq 1 ] && { echo ""; read -p "Enter AbuseIPDB API key (blank to clear): " abuseipdbapikey
           if [ -z "$abuseipdbapikey" ]; then
             enableabuseipdb=0
             echo ""
@@ -5027,16 +5089,16 @@ vfeedsources()
           fi
           [ -n "$stateroot" ] && rm -f "$stateroot/abuseipdb_block"
           feedsaveconfig; } ;;
-      14) [ "$enableabuseipdb" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${abuseipdbcachehrs}${CClear}"
+      18) [ "$enableabuseipdb" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${abuseipdbcachehrs}${CClear}"
           read -p "Hours to reuse a cached AbuseIPDB result before looking that IP up again (>=1, blank to keep current): " val
           [ -n "$val" ] && { validateint "$val" 1 && abuseipdbcachehrs="$val" && feedsaveconfig; }; } ;;
-      15) [ "$enableabuseipdb" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${abuseipdbmaxage}${CClear}"
+      19) [ "$enableabuseipdb" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${abuseipdbmaxage}${CClear}"
           read -p "Days of AbuseIPDB reports each lookup covers (1-365, blank to keep current): " val
           [ -n "$val" ] && { validateint "$val" 1 && [ "$val" -le 365 ] && abuseipdbmaxage="$val" && feedsaveconfig; }; } ;;
-      16) [ "$enableabuseipdb" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${abuseipdbdailymax}${CClear}"
+      20) [ "$enableabuseipdb" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${abuseipdbdailymax}${CClear}"
           read -p "Most AbuseIPDB lookups per day (>=1, keep it below your plan's limit - free = 1000, blank to keep current): " val
           [ -n "$val" ] && { validateint "$val" 1 && abuseipdbdailymax="$val" && feedsaveconfig; }; } ;;
-      17) [ "$enableabuseipdb" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${abuseipdbcyclemax}${CClear}"
+      21) [ "$enableabuseipdb" -eq 1 ] && { echo ""; echo -e "Current: ${CGreen}${abuseipdbcyclemax}${CClear}"
           read -p "Most AbuseIPDB lookups in a single scan cycle (>=1, blank to keep current): " val
           [ -n "$val" ] && { validateint "$val" 1 && abuseipdbcyclemax="$val" && feedsaveconfig; }; } ;;
       [Ll]) vlookupindicator ;;
@@ -5260,29 +5322,54 @@ fetchthreatfox()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# urlhausprogress shows the URLhaus export's bytes so far ($1) against the Content-Length in its headers ($2) on the status line
+# urlhausprogress shows the URLhaus export's bytes so far ($1) against the Content-Length in its headers ($2), the seconds so far ($3) and a hint ($4)
 
 urlhausprogress()
 {
-  local got total
-  got="$(filesizebytes "$1")"
-  got="${got:-0}"
-  total="$(tr -d '\r' < "$2" 2>/dev/null | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }')"
-  if [ "$total" -gt 0 ] && [ "$got" -le "$total" ]; then
-    inlinestatus "URLhaus: fetching $(awk -v g="$got" -v t="$total" 'BEGIN { printf "%.1f of %.1f MB, %d%%", g / 1048576, t / 1048576, g * 100 / t }')"
-  else
-    inlinestatus "URLhaus: fetching $(awk -v g="$got" 'BEGIN { printf "%.1f MB", g / 1048576 }')"
+  inlinestatus "URLhaus: fetching $(tr -d '\r' < "$2" 2>/dev/null | awk -v g="$(filesizebytes "$1")" -v s="$3" '
+    tolower($1) == "content-length:" { t = $2 }
+    END {
+      if (t > 0 && g <= t + 0) printf "%.1f of %.1f MB, %d%%", g / 1048576, t / 1048576, g * 100 / t; else printf "%.1f MB", g / 1048576
+      if (s >= 60) printf ", %dm %02ds", int(s / 60), s % 60; else printf ", %ds", s
+    }')$4"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# feedcankey succeeds when a person at a terminal can press a key during a download (not from cron or the web page)
+
+feedcankey()
+{
+  [ -t 0 ] && [ -t 1 ]
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# urlhauscsv prints the saved URLhaus export as CSV: the zip, or the plain file an older IOCMON left until the first zip is in
+
+urlhauscsv()
+{
+  if [ -s "$feedsroot/urlhaus.zip" ]; then
+    unzip -p "$feedsroot/urlhaus.zip" 2>/dev/null
+  elif [ -s "$feedsroot/urlhaus.raw" ]; then
+    cat "$feedsroot/urlhaus.raw"
   fi
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# fetchurlhaus downloads URLhaus's authenticated 30-day CSV export plus its recent-payloads JSON (malware file hashes).
+# urlhauszipcount prints how many URL records zip file $1 holds, 0 if it can't be unpacked in full
+
+urlhauszipcount()
+{
+  { unzip -p "$1" 2>/dev/null || echo "unzip-failed"; } | awk '/^"[0-9]/ { n++ } /unzip-failed$/ { bad = 1 } END { print (bad ? 0 : n + 0) }'
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# fetchurlhaus downloads URLhaus's zipped full CSV export and its recent-payloads JSON; returns 0 ok, 1 failed, 2 no key, 3 skipped with (s)
 
 fetchurlhaus()
 {
-  local rawfile="$feedsroot/urlhaus.raw" metafile="$feedsroot/meta/urlhaus.meta" tmpfile="$feedsroot/urlhaus.raw.tmp"
+  local zipfile="$feedsroot/urlhaus.zip" metafile="$feedsroot/meta/urlhaus.meta" tmpfile="$feedsroot/urlhaus.zip.tmp"
   local payfile="$feedsroot/urlhaus_payloads.raw" paytmp="$feedsroot/urlhaus_payloads.raw.tmp" code curlrc dlpid
-  local hdrfile="$feedsroot/urlhaus.hdr.tmp" codefile="$feedsroot/urlhaus.code.tmp"
+  local hdrfile="$feedsroot/urlhaus.hdr.tmp" codefile="$feedsroot/urlhaus.code.tmp" started now shown=-5 hint="" key skipped=0
 
   if [ -z "$urlhausapikey" ]; then
     echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: URLhaus is enabled but no abuse.ch Auth-Key is set; skipping." >> "$logfile"
@@ -5290,13 +5377,27 @@ fetchurlhaus()
   fi
 
   set --
-  [ -f "$metafile" ] && grep -q '^"[0-9]' "$rawfile" 2>/dev/null && set -- -z "$metafile"
-  rm -f "$hdrfile" "$codefile" "$codefile.rc"
-  { printf 'url = "https://urlhaus-api.abuse.ch/v2/files/exports/%s/recent.csv"\n' "$urlhausapikey" | curl --silent --retry 1 --connect-timeout 10 --max-time 600 -K - "$@" -D "$hdrfile" -o "$tmpfile" -w '%{http_code}' > "$codefile"; echo "$?" > "$codefile.rc"; } &
+  [ -f "$metafile" ] && [ -s "$zipfile" ] && set -- -z "$metafile"
+  rm -f "$tmpfile" "$hdrfile" "$codefile" "$codefile.rc"
+  feedcankey && hint=" - (s) to skip"
+  started="$(date +%s)"
+  { printf 'url = "https://urlhaus-api.abuse.ch/v2/files/exports/%s/full.csv.zip"\n' "$urlhausapikey" | curl --silent --retry 1 --retry-max-time 300 --connect-timeout 10 --speed-limit 1024 --speed-time 60 --max-time 420 -K - "$@" -D "$hdrfile" -o "$tmpfile" -w '%{http_code}' > "$codefile"; echo "$?" > "$codefile.rc"; } 2>/dev/null &
   dlpid=$!
   while kill -0 "$dlpid" 2>/dev/null; do
-    sleep 1
-    kill -0 "$dlpid" 2>/dev/null && urlhausprogress "$tmpfile" "$hdrfile"
+    key=""
+    now="$(date +%s)"
+    if [ -n "$hint" ]; then
+      read -rs -n 1 -t 1 key || { [ -z "$key" ] && [ "$(date +%s)" -eq "$now" ] && sleep 1; }
+    else
+      sleep 1
+    fi
+    case "$key" in [Ss]) skipped=1; killtree TERM "$dlpid"; break ;; esac
+    now=$(( $(date +%s) - started ))
+    [ "$now" -lt 0 ] && { started="$(date +%s)"; now=0; shown=-5; }
+    if [ $((now - shown)) -ge 5 ] && kill -0 "$dlpid" 2>/dev/null; then
+      urlhausprogress "$tmpfile" "$hdrfile" "$now" "$hint"
+      shown="$now"
+    fi
   done
   wait "$dlpid" 2>/dev/null
   code="$(cat "$codefile" 2>/dev/null)"
@@ -5304,26 +5405,37 @@ fetchurlhaus()
   curlrc="${curlrc:-1}"
   rm -f "$hdrfile" "$codefile" "$codefile.rc"
 
+  if [ "$skipped" -eq 1 ]; then
+    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: The URLhaus download was skipped by the user; keeping any previous list." >> "$logfile"
+    rm -f "$tmpfile"
+    return 3
+  fi
+
   if [ "$curlrc" -ne 0 ]; then
-    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - ERROR: Unable to download the URLhaus export - curl exit $curlrc." >> "$logfile"
+    echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - ERROR: Unable to download the URLhaus export - curl exit $curlrc$([ "$curlrc" -eq 28 ] && echo " (too slow, or no data for 60 seconds)"); keeping any previous list." >> "$logfile"
     rm -f "$tmpfile"
     return 1
   fi
 
   case "$code" in
-    304) rm -f "$tmpfile"; touch "$metafile"; urlhauslogstate="unchanged since the last fetch" ;;
+    304) rm -f "$tmpfile"; touch "$metafile"; urlhauslogstate="unchanged since the last fetch"; urlhausrecs="$(urlhauszipcount "$zipfile")" ;;
     200)
-      if [ "$(head -c 2 "$tmpfile")" = "PK" ] && which unzip >/dev/null 2>&1; then
-        unzip -p "$tmpfile" > "${tmpfile}.csv" 2>/dev/null; mv "${tmpfile}.csv" "$tmpfile"
-      fi
-      if grep -q '^"[0-9]' "$tmpfile" 2>/dev/null; then
-        mv "$tmpfile" "$rawfile"; touch "$metafile"; urlhauslogstate="updated"
-      elif [ ! -s "$tmpfile" ] && grep -q '^"[0-9]' "$rawfile" 2>/dev/null; then
-        rm -f "$tmpfile"; touch "$metafile"; urlhauslogstate="unchanged since the last fetch"
-      else
-        echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - ERROR: The URLhaus export was not in the expected CSV format: $(head -c 200 "$tmpfile" | tr -d '\r\n')" >> "$logfile"
+      if [ ! -s "$tmpfile" ] && [ -s "$zipfile" ]; then
+        rm -f "$tmpfile"; touch "$metafile"; urlhauslogstate="unchanged since the last fetch"; urlhausrecs="$(urlhauszipcount "$zipfile")"
+      elif [ "$(head -c 2 "$tmpfile" 2>/dev/null)" != "PK" ]; then
+        echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - ERROR: The URLhaus export was not a zip file: $(head -c 200 "$tmpfile" 2>/dev/null | tr -d '\r\n')" >> "$logfile"
         rm -f "$tmpfile"
         return 1
+      else
+        inlinestatus "URLhaus: checking the download"
+        urlhausrecs="$(urlhauszipcount "$tmpfile")"
+        if [ "$urlhausrecs" -eq 0 ]; then
+          echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - ERROR: The URLhaus export could not be unpacked, or held no URL records; keeping any previous list." >> "$logfile"
+          rm -f "$tmpfile"
+          return 1
+        fi
+        mv -f "$tmpfile" "$zipfile" && rm -f "$feedsroot/urlhaus.raw"
+        touch "$metafile"; urlhauslogstate="updated"
       fi ;;
     401|403)
       echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - ERROR: URLhaus rejected the Auth-Key (HTTP $code) - check it under Configuration Menu 2, item 5." >> "$logfile"
@@ -5455,6 +5567,236 @@ qfeedswarning()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
+# stamusawk is the base64 decoder/encoder shared by the Stamus list functions (dec gives "" for a name outside plain ASCII)
+
+stamusawk='
+  BEGIN { A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; for (i = 1; i <= 64; i++) v64[substr(A, i, 1)] = i - 1; for (i = 33; i < 127; i++) { chr[i] = sprintf("%c", i); ord[chr[i]] = i } }
+  function dec(s,   i, r, x, a, b, c, d) {
+    r = ""
+    for (i = 1; i <= length(s); i += 4) {
+      a = v64[substr(s, i, 1)]; b = v64[substr(s, i + 1, 1)]; c = substr(s, i + 2, 1); d = substr(s, i + 3, 1)
+      x = a * 4 + int(b / 16); if (!(x in chr)) return ""; r = r chr[x]; if (c == "=" || c == "") break
+      c = v64[c]; x = (b % 16) * 16 + int(c / 4); if (!(x in chr)) return ""; r = r chr[x]; if (d == "=" || d == "") break
+      x = (c % 4) * 64 + v64[d]; if (!(x in chr)) return ""; r = r chr[x]
+    }
+    return r
+  }
+  function b64(n) { return substr(A, n + 1, 1) }
+  function enc(s,   i, r, x, y, z, l) {
+    l = length(s); r = ""
+    for (i = 1; i <= l; i += 3) {
+      x = ord[substr(s, i, 1)]; y = (i + 1 <= l) ? ord[substr(s, i + 1, 1)] : 0; z = (i + 2 <= l) ? ord[substr(s, i + 2, 1)] : 0
+      r = r b64(int(x / 4)) b64((x % 4) * 16 + int(y / 16)) (i + 1 <= l ? b64((y % 16) * 4 + int(z / 64)) : "=") (i + 2 <= l ? b64(z % 64) : "=")
+    }
+    return r
+  }
+'
+
+# -------------------------------------------------------------------------------------------------------------------------
+# stamusindex prints "<4096-byte block> <first name in it>" lines for a sorted base64 list, then "END lines bytes unsorted shortest epoch"
+
+stamusindex()
+{
+  awk -v now="$(date +%s)" "$stamusawk"'
+    { l = length($0); if (min == 0 || l < min) min = l
+      if (off >= nb * 4096) { n = dec($0); if (n != "") { b = int(off / 4096); if ((n "") <= (last "")) bad++; last = n; print b, n; nb = b + 1 } }
+      off += l + 1 }
+    END { printf "END %d %d %d %d %d\n", NR, off, bad, min, now }' "$1"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# fetchstamuslist downloads one Stamus list ($1 phishing|entropy, $2 days) and swaps it in once checked; returns 0 ok, 1 failed
+
+fetchstamuslist()
+{
+  local kind="$1" days="$2" name="Stamus $1 list" tmp="$feedsroot/stamus_$1.tmp" meta="$feedsroot/meta/stamus_$1.meta" dest code lastmod="" n least=500
+
+  dest="$feedsroot/stamus_phishing.txt"
+  [ "$kind" = "entropy" ] && { dest="$feedsroot/stamus_entropy.b64"; least=10000; }
+  [ -s "$dest" ] && lastmod="$(head -n 1 "$meta" 2>/dev/null | tr -cd 'A-Za-z0-9,: ')"
+  rm -f "$tmp" "$tmp".*
+
+  code="$({ printf 'url = "https://ti.stamus-networks.io/%s/sti-domains-%s-%s.tar.gz"\n' "$stamusapikey" "$kind" "$days"; [ -n "$lastmod" ] && printf 'header = "If-Modified-Since: %s"\n' "$lastmod"; } | curl --silent --retry 1 --connect-timeout 10 --max-time 300 -K - -D "$tmp.hdr" -o "$tmp" -w '%{http_code}')"
+  case "$code" in
+    200) ;;
+    304) aghlog "INFO" "$name unchanged since the last fetch."; rm -f "$tmp" "$tmp".*; return 0 ;;
+    401|403) aghlog "ERROR" "Stamus rejected the key (HTTP $code) - check it under Configuration Menu 2, item 13. Keeping any previous $kind list."; rm -f "$tmp" "$tmp".*; return 1 ;;
+    *) aghlog "ERROR" "$name download failed (HTTP ${code:-none}); keeping any previous list."; rm -f "$tmp" "$tmp".*; return 1 ;;
+  esac
+
+  { gzip -dc "$tmp" 2>/dev/null || true > "$tmp.bad"; } | tar xOf - "rules/nrd-$kind-${days}day" > "$tmp.list" 2>/dev/null || true > "$tmp.bad"
+  rm -f "$tmp"
+  if [ -f "$tmp.bad" ]; then
+    n=0
+  elif [ "$kind" = "phishing" ]; then
+    awk "$stamusawk"'{ sub(/\r$/, ""); n = tolower(dec($0)); if (n ~ /^[a-z0-9._-]+\.[a-z0-9-]+$/) print n }' "$tmp.list" > "$tmp.ok"
+    n="$(wc -l < "$tmp.ok" | tr -d ' ')"
+    mv -f "$tmp.ok" "$tmp.list"
+  else
+    stamusindex "$tmp.list" > "$tmp.idx"
+    n="$(tail -n 1 "$tmp.idx" | awk '$1 == "END" { print $2 }')"
+  fi
+  if [ "${n:-0}" -lt "$least" ]; then
+    aghlog "ERROR" "$name could not be unpacked, or held only ${n:-0} usable domains (expected at least $least); keeping any previous list."
+    rm -f "$tmp" "$tmp".*
+    return 1
+  fi
+
+  [ "$kind" = "entropy" ] && rm -f "$feedsroot/stamus_entropy.idx"
+  mv -f "$tmp.list" "$dest"
+  [ "$kind" = "entropy" ] && mv -f "$tmp.idx" "$feedsroot/stamus_entropy.idx"
+  tr -d '\r' < "$tmp.hdr" | sed -n 's/^[Ll]ast-[Mm]odified: *//p' | tail -n 1 > "$meta"
+  rm -f "$tmp" "$tmp".*
+  aghlog "INFO" "$name updated ($n domains)."
+  return 0
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# fetchstamus refreshes the Stamus lists on their own cadence ($1=force: now); returns 0 ok, 1 failed, 2 not due, 3 no key
+
+fetchstamus()
+{
+  local stamp="$feedsroot/meta/stamus.last" nowepoch lastepoch rc=0 have=1
+
+  [ -n "$stamusapikey" ] || { aghlog "WARNING" "The Stamus feed is enabled but no key is set; skipping."; return 3; }
+  nowepoch=$(date +%s)
+  lastepoch="$(cat "$stamp" 2>/dev/null)"
+  validateint "$lastepoch" 0 || lastepoch=0
+  [ -s "$feedsroot/stamus_phishing.txt" ] || have=0
+  [ "$stamusentropy" -eq 0 ] || [ -s "$feedsroot/stamus_entropy.idx" ] || have=0
+  if [ "$1" != "force" ] && [ "$have" -eq 1 ] && [ "$nowepoch" -ge "$lastepoch" ] && [ $((nowepoch - lastepoch)) -lt $((stamushrs * 3600)) ]; then return 2; fi
+
+  inlinestatus "Stamus new domains: fetching the phishing list"
+  fetchstamuslist phishing 30 || rc=1
+  if [ "$stamusentropy" -eq 1 ]; then
+    inlinestatus "Stamus new domains: fetching and indexing the entropy list"
+    fetchstamuslist entropy 14 || rc=1
+  fi
+  [ "$rc" -eq 0 ] && echo "$nowepoch" > "$stamp"
+  return "$rc"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# stamusclearfiles deletes the downloaded Stamus lists and their records ($1=entropy: only the entropy list)
+
+stamusclearfiles()
+{
+  resolvefeedsroot
+  rm -f "$stamusseenfile" "$stamushitsfile" "$stamusrecentfile"
+  if [ -n "$feedsroot" ] && [ "${feedsreadonly:-0}" -eq 0 ]; then
+    rm -f "$feedsroot/stamus_entropy.b64" "$feedsroot/stamus_entropy.idx" "$feedsroot/meta/stamus_entropy.meta"
+    [ "$1" = "entropy" ] || rm -f "$feedsroot/stamus_phishing.txt" "$feedsroot/meta/stamus_phishing.meta" "$feedsroot/meta/stamus.last"
+  fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# stamuscount echoes how many domains the Stamus phishing list ($1=entropy: entropy list) holds, 0 while it is off
+
+stamuscount()
+{
+  local n=0
+  if [ "$enablestamus" -eq 1 ] && [ -n "$feedsroot" ]; then
+    if [ "$1" != "entropy" ]; then [ -s "$feedsroot/stamus_phishing.txt" ] && n="$(wc -l < "$feedsroot/stamus_phishing.txt" | tr -d ' ')"
+    elif [ "$stamusentropy" -eq 1 ]; then n="$(tail -n 1 "$feedsroot/stamus_entropy.idx" 2>/dev/null | awk '$1 == "END" { print $2 }')"; fi
+  fi
+  echo "${n:-0}"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# stamusentropywarning shows the false-positives notice before the entropy list is switched on, and returns 0 only on a y
+
+stamusentropywarning()
+{
+  echo ""
+  echo -e "${CYellow}WARNING: The entropy list holds over a million new domains with long or random-looking names, and most are ordinary new sites.${CClear}"
+  echo -e "${CYellow}A match is logged as Info only. One device looking up $stamusburst or more of them within $((stamusburstsecs / 60)) minutes raises a Warning, because malware${CClear}"
+  echo -e "${CYellow}that makes up domain names does that. The list downloads about 12 MB per refresh and takes about 40 MB on the USB drive.${CClear}"
+  echo ""
+  if promptyn "Also check the entropy list? [y/n]: "; then echo ""; return 0; fi
+  echo ""
+  echo ""
+  echo -e "${CGreen}The entropy list was left off.${CClear}"; sleep 2
+  return 1
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# stamusfind prints the entropy-list domains that the names in file $1 are, or are below; returns 1 if the list can't be read
+
+stamusfind()
+{
+  local names="$1" list="$feedsroot/stamus_entropy.b64" idx="$feedsroot/stamus_entropy.idx" t="/tmp/iocmon_stamus.$$" src k size unsorted shortest
+  set -- $(tail -n 1 "$idx" 2>/dev/null)
+  size="$3"; unsorted="$4"; shortest="$5"
+  [ "$1" = "END" ] && [ "$(filesizebytes "$list")" = "$size" ] || return 1
+
+  awk -v min="$shortest" '{ n = split($1, l, "."); s = l[n]; for (i = n - 1; i >= 1; i--) { s = l[i] "." s; if (int((length(s) + 2) / 3) * 4 >= min) print s } }' "$names" | LC_ALL=C sort -u > "$t.names"
+  if [ -s "$t.names" ]; then
+    awk "$stamusawk"'
+      FILENAME == ARGV[1] { q[++n] = $1; next }
+      $1 == "END" { next }
+      { while (p < n && (q[p + 1] "") < ($2 "")) { p++; print pb + 0, enc(q[p]), q[p] } pb = $1 }
+      END { while (p < n) { p++; print pb + 0, enc(q[p]), q[p] } }' "$t.names" "$idx" > "$t.want"
+    src="$list"
+    if [ "$unsorted" -eq 0 ] && [ "$(wc -l < "$t.want" | tr -d ' ')" -le "$stamusscanover" ]; then
+      src="$t.blocks"
+      cut -d' ' -f1 "$t.want" | uniq | while read -r k; do dd if="$list" bs=4096 skip="$k" count=2 2>/dev/null; done > "$src"
+    fi
+    [ -s "$t.want" ] && awk 'FILENAME == ARGV[1] { w[$2] = $3; next } ($1 in w) && !($1 in d) { d[$1] = 1; print w[$1] }' "$t.want" "$src"
+  fi
+  rm -f "$t.names" "$t.want" "$t.blocks"
+  return 0
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# stamusentropycheck looks up each name in the domain|src file $1 once per entropy list, adding listed domains to $stamushitsfile
+
+stamusentropycheck()
+{
+  local sig t="/tmp/iocmon_stamusnew.$$"
+  if [ "$enablestamus" -ne 1 ] || [ "$stamusentropy" -ne 1 ] || [ ! -s "$feedsroot/stamus_entropy.idx" ]; then
+    rm -f "$stamusseenfile" "$stamushitsfile" "$stamusrecentfile"
+    return
+  fi
+  sig="$(tail -n 1 "$feedsroot/stamus_entropy.idx")"
+  if [ ! -f "$stamushitsfile" ] || [ "$(head -n 1 "$stamusseenfile" 2>/dev/null)" != "$sig" ] || [ "$(wc -l < "$stamusseenfile" | tr -d ' ')" -gt 50000 ]; then
+    echo "$sig" > "$stamusseenfile"
+    true > "$stamushitsfile"
+  fi
+  awk -F'|' 'FILENAME == ARGV[1] { s[$0] = 1; next } !($1 in s) { s[$1] = 1; print $1 }' "$stamusseenfile" "$1" > "$t"
+  if [ -s "$t" ] && stamusfind "$t" > "$t.hit"; then
+    cat "$t" >> "$stamusseenfile"
+    cat "$t.hit" >> "$stamushitsfile"
+  fi
+  rm -f "$t" "$t.hit"
+  [ -s "$stamushitsfile" ] && stamusburstcheck "$1"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# stamusburstcheck raises one Warning when a device looked up $stamusburst different entropy-list domains within $stamusburstsecs
+
+stamusburstcheck()
+{
+  local now src dom n list
+  now=$(date +%s)
+  awk -F'|' '
+    FILENAME == ARGV[1] { h[$1] = 1; next }
+    { n = split($1, l, "."); s = l[n]; for (i = n - 1; i >= 1; i--) { s = l[i] "." s; if ((s in h) && !(($2 "|" s) in d)) { d[$2 "|" s] = 1; print $2 "|" s } } }
+  ' "$stamushitsfile" "$1" | while IFS='|' read -r src dom; do
+    indnsexceptionlist "$dom" && continue
+    [ -s "$allowfile" ] && allowkey dns "$dom" stamus-entropy && allowlive "$allowlist" "$allowvalue" >/dev/null && continue
+    echo "$now|$src|$dom"
+  done > "/tmp/iocmon_stamusburst.$$"
+  if [ -s "/tmp/iocmon_stamusburst.$$" ]; then
+    cat "/tmp/iocmon_stamusburst.$$" >> "$stamusrecentfile"
+    awk -F'|' -v now="$now" -v secs="$stamusburstsecs" '$1 <= now && now - $1 <= secs' "$stamusrecentfile" > "$stamusrecentfile.tmp" && mv -f "$stamusrecentfile.tmp" "$stamusrecentfile"
+    awk -F'|' '!(($2 "|" $3) in d) { d[$2 "|" $3] = 1; c[$2]++; last[$2] = $3; if (c[$2] <= 8) l[$2] = l[$2] " " $3 } END { for (s in c) print s "|" last[s] "|" c[s] "|" l[s] }' "$stamusrecentfile" | while IFS='|' read -r src dom n list; do
+      [ "$n" -ge "$stamusburst" ] && raisealert "dns" "${src}->${dom}" "stamus-burst" "$n newly registered domains with long or random-looking names looked up within $((stamusburstsecs / 60)) minutes:$list" "${src}-stamusburst"
+    done
+  fi
+  rm -f "/tmp/iocmon_stamusburst.$$"
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
 # qfeedscount echoes the total Q-Feeds indicator lines currently loaded (0 when disabled).
 
 qfeedscount()
@@ -5567,9 +5909,9 @@ normalizefeeds()
       awk '{ sub(/\r$/, "") } $1 == "0.0.0.0" && NF == 2 && $2 ~ /^[A-Za-z0-9_.-]+\.[A-Za-z0-9-]+$/ {print tolower($2)"|netapi|compromised-site"}' "$feedsroot/netapi_domains.raw" >> "$tmpdomains"
     fi
 
-    if [ "$enableurlhaus" -eq 1 ] && grep -q '^"[0-9]' "$feedsroot/urlhaus.raw" 2>/dev/null; then
-      inlinestatus "Normalizing URLhaus"
-      urlhauskeptcount="$(awk -v ipsout="$tmpips" -v domainsout="$tmpdomains" -v today="$(date +'%Y %m %d')" '
+    if [ "$enableurlhaus" -eq 1 ] && { [ -s "$feedsroot/urlhaus.zip" ] || [ -s "$feedsroot/urlhaus.raw" ]; }; then
+      inlinestatus "Normalizing URLhaus (about half a minute)"
+      urlhauskeptcount="$(urlhauscsv | awk -v ipsout="$tmpips" -v domainsout="$tmpdomains" -v today="$(date +'%Y %m %d')" '
         function dn(y, m, d,  era, yoe, doy) { if (m <= 2) y--; era = int((y >= 0 ? y : y - 399) / 400); yoe = y - era * 400; doy = int((153 * (m > 2 ? m - 3 : m + 9) + 2) / 5) + d - 1; return era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy }
         BEGIN { split(today, t, " "); now = dn(t[1] + 0, t[2] + 0, t[3] + 0) }
         /^"[0-9]/ {
@@ -5593,7 +5935,7 @@ normalizefeeds()
             if (h ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print h"|urlhaus|"fam >> ipsout; else print h"|urlhaus|"fam >> domainsout
           }
           print hn + 0
-        }' "$feedsroot/urlhaus.raw")"
+        }')"
     fi
 
     if [ "$enableurlhaus" -eq 1 ] && [ -s "$feedsroot/urlhaus_payloads.raw" ]; then
@@ -5610,7 +5952,7 @@ normalizefeeds()
     fi
 
     if [ -n "$urlhauslogstate" ]; then
-      echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: URLhaus feed $urlhauslogstate ($(grep -c '^"[0-9]' "$feedsroot/urlhaus.raw" 2>/dev/null | tr -d ' ') URL records -> ${urlhauskeptcount:-0} active host(s), online or added in the last 2 days; ${urlhauspayloadcount:-0} payload(s))." >> "$logfile"
+      echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: URLhaus feed $urlhauslogstate (${urlhausrecs:-0} URL records -> ${urlhauskeptcount:-0} active host(s), online or added in the last 2 days; ${urlhauspayloadcount:-0} payload(s))." >> "$logfile"
       urlhauslogstate=""
     fi
 
@@ -6080,7 +6422,7 @@ vskynetblocked()
 
 updatefeeds()
 {
-  local okcount=0 failcount=0 qrc skrc
+  local okcount=0 failcount=0 qrc skrc src
 
   if [ "${feedsreadonly:-0}" = "1" ]; then
     echo -e "  ${CYellow}*${CClear} Feed refresh skipped: the external drive is read-only, so detection uses the feeds already on it"
@@ -6146,8 +6488,9 @@ updatefeeds()
       inlinestatus "URLhaus: fetching"
       fetchurlhaus; urc=$?
       case "$urc" in
-        0) okcount=$((okcount+1)); echo -e "\33[2K\r  ${CGreen}*${CClear} URLhaus: fetched ${CGreen}$(grep -c '^"[0-9]' "$feedsroot/urlhaus.raw" 2>/dev/null)${CClear} malware URL record(s) and ${CGreen}$(grep -o '"sha256_hash"' "$feedsroot/urlhaus_payloads.raw" 2>/dev/null | wc -l | tr -d ' ')${CClear} payload record(s)" ;;
+        0) okcount=$((okcount+1)); echo -e "\33[2K\r  ${CGreen}*${CClear} URLhaus: $([ "$urlhauslogstate" = "updated" ] && echo fetched || echo unchanged) ${CGreen}${urlhausrecs:-0}${CClear} malware URL record(s) and ${CGreen}$(grep -o '"sha256_hash"' "$feedsroot/urlhaus_payloads.raw" 2>/dev/null | wc -l | tr -d ' ')${CClear} payload record(s)" ;;
         2) echo -e "\33[2K\r  ${CYellow}*${CClear} URLhaus: skipped (no abuse.ch Auth-Key set - Configuration Menu 2, item 5)" ;;
+        3) echo -e "\33[2K\r  ${CYellow}*${CClear} URLhaus: skipped, any previous list is kept" ;;
         *) failcount=$((failcount+1)); echo -e "\33[2K\r  ${CRed}*${CClear} URLhaus: fetch failed (see log)" ;;
       esac
     fi
@@ -6169,6 +6512,16 @@ updatefeeds()
         0) okcount=$((okcount+1)); echo -e "\33[2K\r  ${CGreen}*${CClear} Q-Feeds: fetched ${CGreen}$(qfeedscount)${CClear} OSINT IP/domain indicators" ;;
         2) echo -e "\33[2K\r  ${CGreen}*${CClear} Q-Feeds: skipped (refreshed within the last ${qfeedshrs}h, or no token set)" ;;
         *) failcount=$((failcount+1)); echo -e "\33[2K\r  ${CRed}*${CClear} Q-Feeds: fetch failed (see log)" ;;
+      esac
+    fi
+
+    if [ "$enablestamus" -eq 1 ]; then
+      fetchstamus "$1"; src=$?
+      case "$src" in
+        0) okcount=$((okcount+1)); echo -e "\33[2K\r  ${CGreen}*${CClear} Stamus new domains: fetched ${CGreen}$(stamuscount)${CClear} phishing domains$([ "$stamusentropy" -eq 1 ] && echo " and ${CGreen}$(stamuscount entropy)${CClear} on the entropy list")" ;;
+        2) echo -e "\33[2K\r  ${CGreen}*${CClear} Stamus new domains: skipped (refreshed within the last ${stamushrs}h)" ;;
+        3) echo -e "\33[2K\r  ${CYellow}*${CClear} Stamus new domains: skipped (no key set - Configuration Menu 2, item 13)" ;;
+        *) failcount=$((failcount+1)); echo -e "\33[2K\r  ${CRed}*${CClear} Stamus new domains: fetch failed (see log)" ;;
       esac
     fi
   fi
@@ -6305,7 +6658,7 @@ forcefeeds()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# feedsourcecounts prints a compact breakdown, e.g. "tf=5871 sh=1756 fd=1 na=176k uh=2492 qf=231k" (10000+ as Nk); $1=full prints "ThreatFox|5871" lines
+# feedsourcecounts prints a compact breakdown, e.g. "tf=5871 sh=1756 fd=1 na=176k uh=2492 qf=231k st=18k" (10000+ as Nk); $1=full prints "ThreatFox|5871" lines
 
 feedsourcecounts()
 {
@@ -6329,17 +6682,20 @@ feedsourcecounts()
     BEGIN { nm["tf"] = "ThreatFox"; nm["sh"] = "Spamhaus"; nm["fd"] = "Feodo"; nm["na"] = "NetAPI"; nm["uh"] = "URLhaus" }
     END { no = split("tf sh fd na uh", ord, " "); for (i = 1; i <= no; i++) { if (ord[i] in c) out(ord[i]); shown[ord[i]] = 1 } for (k in c) if (!(k in shown)) out(k) }
   '
-  local qf
+  local qf st
   qf="$(qfeedscount)"
-  if [ "$1" = "full" ]; then [ "$qf" -gt 0 ] && printf 'Q-Feeds|%d\n' "$qf"; return 0; fi
+  st="$(stamuscount)"
+  if [ "$1" = "full" ]; then [ "$qf" -gt 0 ] && printf 'Q-Feeds|%d\n' "$qf"; [ "$st" -gt 0 ] && printf 'Stamus|%d\n' "$st"; return 0; fi
   if [ "$qf" -ge 10000 ]; then printf 'qf=%dk ' "$((qf / 1000))"; elif [ "$qf" -gt 0 ]; then printf 'qf=%d ' "$qf"; fi
+  if [ "$st" -ge 10000 ]; then printf 'st=%dk ' "$((st / 1000))"; elif [ "$st" -gt 0 ]; then printf 'st=%d ' "$st"; fi
 }
 
 feedsoldestfetch()
 {
-  local src oldestfile="" oldestmt="" metafile mt qfstamp=""
+  local src oldestfile="" oldestmt="" metafile mt qfstamp="" ststamp=""
   [ "$enableqfeeds" = "1" ] && qfstamp="qfeeds.last"
-  for src in feodo.meta spamhaus_drop.meta spamhaus_edrop.meta netapi_ips.meta netapi_domains.meta urlhaus.meta threatfox.meta $qfstamp; do
+  [ "$enablestamus" = "1" ] && ststamp="stamus.last"
+  for src in feodo.meta spamhaus_drop.meta spamhaus_edrop.meta netapi_ips.meta netapi_domains.meta urlhaus.meta threatfox.meta $qfstamp $ststamp; do
     metafile="$feedsroot/meta/$src"
     [ -f "$metafile" ] || continue
     mt="$(date -r "$metafile" +%s 2>/dev/null)"
@@ -6595,10 +6951,20 @@ emailfeedname()
       s = $i
       if (s == "feodo") s = "Feodo Tracker"; else if (s == "spamhaus-drop") s = "Spamhaus DROP"; else if (s == "spamhaus-edrop") s = "Spamhaus EDROP"
       else if (s == "urlhaus") s = "URLhaus"; else if (s == "threatfox") s = "ThreatFox"; else if (s == "qfeeds") s = "Q-Feeds"; else if (s == "netapi") s = "NetAPI.com"
+      else if (s == "stamus-phishing") s = "Stamus Phishing"; else if (s == "stamus-entropy") s = "Stamus Entropy"; else if (s == "stamus-burst") s = "Stamus burst"
       o = (i == 1 ? s : (i == NF ? o " and " s : o ", " s))
     }
     print o
   }'
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# isstamusonly succeeds when an alert's source $1 is one Stamus list and no other feed
+
+isstamusonly()
+{
+  case "$1" in stamus-phishing|stamus-entropy) return 0 ;; esac
+  return 1
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -6652,6 +7018,14 @@ emailalertbody()
         emailrow "reason" "$detail"
         emailrow "note" "A pattern-based suspicion, not a confirmed threat-intelligence match: this domain is not in any known-malicious feed. A legitimate service with an unusually long or fast-changing hostname can trigger this."
         emailrow "advice" "Please verify manually before treating this as a confirmed compromise. If it is expected, add the domain to the DNS exceptions list (Advanced Settings - DNS Watch & Tunneling Detection) to stop it recurring."
+      elif [ "$source" = "stamus-burst" ]; then
+        emailsection "Many newly registered domains looked up"
+        emailrow "reason" "$detail"
+        emailrow "advice" "Malware that makes up domain names to find its server behaves this way. Please check this device. If you recognise the domains, mark them Allowed or add them to the DNS exceptions list."
+      elif isstamusonly "$source"; then
+        emailsection "Newly registered domain ($feeds)"
+        emailrow "reason" "$detail"
+        emailrow "advice" "A new domain is a warning sign, not proof of compromise. If someone opened a link to it, don't enter passwords or card details there. If you know the site, mark it Allowed."
       else
         emailsection "Matches the $feeds IoC feed$plural"
         emailfamilyrows "$detail"
@@ -6730,6 +7104,8 @@ sendmessage()
       conntrack) emailSubject="ALERT: Connection to known-malicious IP ($indicator)" ;;
       dns)
         if [ "$source" = "dns-tunnel-heuristic" ]; then emailSubject="ALERT: Suspicious DNS query pattern detected ($indicator)"
+        elif [ "$source" = "stamus-burst" ]; then emailSubject="WARNING: Many newly registered domains looked up ($indicator)"
+        elif isstamusonly "$source"; then emailSubject="WARNING: Lookup of a newly registered domain ($indicator)"
         else emailSubject="ALERT: DNS query for known-malicious domain ($indicator)"; fi ;;
       auth) emailSubject="WARNING: Possible brute-force login attempts from $indicator" ;;
       fsintegrity) emailSubject="ALERT: Filesystem-integrity event - $indicator" ;;
@@ -6819,7 +7195,7 @@ summaryentries()
       doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1; return era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468 }
     BEGIN { split(now, n, " "); cut = dn(n[1], n[2], n[3]) * 86400 + n[4] * 3600 + n[5] * 60 + n[6] - 86400
       split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", mn, " "); for (i = 1; i <= 12; i++) mi[mn[i]] = i }
-    NF >= 4 {
+    NF >= 4 && $4 != "stamus-entropy" {
       split($1, t, " "); if (!(t[1] in mi) || t[3] !~ /^[0-9][0-9][0-9][0-9]$/) next
       split(t[4], h, ":"); e = dn(t[3], mi[t[1]], t[2] + 0) * 86400 + h[1] * 3600 + h[2] * 60 + h[3]
       if (e < cut) next
@@ -6841,6 +7217,8 @@ summarytitle()
   case "$1:$2" in
     conntrack:*) echo "Connection to an address on a threat list" ;;
     dns:dns-tunnel-heuristic) echo "Unusual DNS lookups (possible data hidden in DNS)" ;;
+    dns:stamus-burst) echo "One device looked up many newly registered domains" ;;
+    dns:stamus-phishing) echo "Lookup of a new domain that looks like a known brand" ;;
     dns:*) echo "Lookup of a domain on a threat list" ;;
     auth:*) echo "Repeated failed logins to the router" ;;
     fsintegrity:iocmon-signature|fsintegrity:iocmon-unsigned) echo "IOCMON's own files failed their signature check" ;;
@@ -6866,6 +7244,8 @@ summaryadvice()
   case "$1:$2" in
     conntrack:*) echo "Check the device for unwanted software or a browser extension you didn't add. If you know and trust the address, mark it Allowed on IOCMON's web page." ;;
     dns:dns-tunnel-heuristic) echo "Often harmless (some apps and content networks do this). If you recognise the domain, mark it Allowed; otherwise check the device." ;;
+    dns:stamus-burst) echo "Malware that makes up domain names does this. Check the device; if you recognise the domains, mark them Allowed." ;;
+    dns:stamus-phishing) echo "If someone opened a link to it, don't enter passwords or card details there. If you know the site, mark it Allowed." ;;
     dns:*) echo "Popular sites such as GitHub are sometimes listed because malware was once hosted there. If you trust the site, mark it Allowed; otherwise check the device." ;;
     auth:*) echo "If you don't need SSH or the router's web page reachable from the internet, turn off that WAN access under the router's Administration - System settings." ;;
     fsintegrity:iocmon-signature|fsintegrity:iocmon-unsigned) echo "Reinstall IOCMON from its official page." ;;
@@ -7186,7 +7566,7 @@ abuseipdbquery()
       rm -f "$body" "$hdrs"; return 1 ;;
     401|403)
       printf '%s\t%s\n' "$((nowepoch + 3600))" "API key rejected (HTTP $code)" > "$stateroot/abuseipdb_block"
-      repfailreason="AbuseIPDB rejected the API key (HTTP $code) - lookups paused for 1h, check item 13 under Feed Sources, Reputation, API Keys and Lookups"
+      repfailreason="AbuseIPDB rejected the API key (HTTP $code) - lookups paused for 1h, check item 17 under Feed Sources, Reputation, API Keys and Lookups"
       echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - WARNING: $repfailreason." >> "$logfile"
       rm -f "$body" "$hdrs"; return 1 ;;
     *)
@@ -7437,6 +7817,7 @@ alertseverity()
   alertsev="critical"
   case "$kind" in
     dns)
+      case "$source" in stamus-entropy) alertsev="info"; return ;; stamus-burst) alertsev="warning"; return ;; esac
       if [ "$source" = "dns-tunnel-heuristic" ] || [ "$wl" = "true" ] || indomainlist "${indicator#*->}" "$dnssharedhosts"; then
         alertsev="info"
       else
@@ -7561,7 +7942,7 @@ raisealert()
     alertsev="info"; raisebanner=0
     printf '%s %s IOCMON[%s] - INFO: IOC match (%s): %s matched %s (%s) - not alerted.\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "$kind" "$indicator" "$source" "$detail" >> "$logfile"
   else
-    [ -n "$stateroot" ] && reputationlookup "$kind" "$indicator" "$source"
+    case "$source" in stamus-entropy|stamus-burst) ;; *) [ -n "$stateroot" ] && reputationlookup "$kind" "$indicator" "$source" ;; esac
     alertseverity "$kind" "$indicator" "$source" "$detail" "$repscore" "$repwl"
     sevtag="$(echo "$alertsev" | tr 'a-z' 'A-Z')"
     printf '%s %s IOCMON[%s] - WARNING: IOC match (%s): %s matched %s (%s) [%s].\n' "$(date +'%b %d %Y %X')" "$(_GetLAN_HostName_)" "$$" "$kind" "$indicator" "$source" "$detail" "$sevtag" >> "$logfile"
@@ -9417,8 +9798,10 @@ checkdns()
   [ -z "$feedsroot" ] && return
 
   local domainsfile="$feedsroot/domains.txt" qfdomfile="$feedsroot/qfeeds_domains.txt" dnspairfile="/tmp/iocmon_dns.$$"
+  local stphish=""
   [ "$enableqfeeds" -eq 1 ] || qfdomfile=""
-  [ -s "$domainsfile" ] || [ -s "$qfdomfile" ] || return
+  [ "$enablestamus" -eq 1 ] && stphish="$feedsroot/stamus_phishing.txt"
+  [ -s "$domainsfile" ] || [ -s "$qfdomfile" ] || [ -s "$stphish" ] || return
 
   local querypairs
   if [ "$aghmode" -eq 1 ]; then
@@ -9565,28 +9948,47 @@ checkdns()
     done
   fi
 
+  stamusentropycheck "$dnspairfile"
+
   set -- "$dnspairfile"
   [ -s "$domainsfile" ] && set -- "$@" "$domainsfile"
   [ -s "$qfdomfile" ] && set -- "$@" "$qfdomfile"
+  [ -s "$stphish" ] && set -- "$@" "$stphish"
+  [ -s "$stamushitsfile" ] && set -- "$@" "$stamushitsfile"
 
-  awk -F'|' -v pf="$dnspairfile" -v qf="$qfdomfile" '
+  awk -F'|' -v pf="$dnspairfile" -v qf="$qfdomfile" -v sf="$stphish" -v ef="$stamushitsfile" '
     function addmatch(d, sn, fn) {
       if (index(","msrc[d]",", ","sn",") == 0) msrc[d] = (msrc[d]=="" ? sn : msrc[d]","sn)
       if (index(","mfam[d]",", ","fn",") == 0) mfam[d] = (mfam[d]=="" ? fn : mfam[d]","fn)
     }
-    FILENAME==pf { srcs[$1] = (srcs[$1]=="" ? $2 : srcs[$1]","$2); next }
+    FILENAME==pf {
+      if (!($1 in srcs)) { n = split($1, l, "."); s = l[n]; for (i = n - 1; i >= 1; i--) { s = l[i]"."s; kids[s] = kids[s]" "$1 } }
+      srcs[$1] = (srcs[$1]=="" ? $2 : srcs[$1]","$2); next
+    }
+    FILENAME==sf || FILENAME==ef {
+      if (!($1 in kids)) next
+      n = split(kids[$1], l, " ")
+      for (i = 1; i <= n; i++) {
+        d = l[i]
+        if (FILENAME==ef && (d in reg)) continue
+        reg[d] = $1; note = (d==$1 ? "" : " - listed as "$1)
+        if (FILENAME==sf) addmatch(d, "stamus-phishing", "newly registered domain that looks like a known brand"note)
+        else addmatch(d, "stamus-entropy", "newly registered domain with a long or random-looking name"note)
+      }
+      next
+    }
     {
       if (FILENAME==qf) { ind=$0; srcname="qfeeds"; famname="osint-domain" } else { ind=$1; srcname=$2; famname=$3 }
       if (ind in srcs) addmatch(ind, srcname, famname)
     }
     END {
-      for (d in msrc) { n = split(srcs[d], sl, ","); for (i = 1; i <= n; i++) print sl[i]"|"d"|"msrc[d]"|"mfam[d] }
+      for (d in msrc) { n = split(srcs[d], sl, ","); for (i = 1; i <= n; i++) print sl[i]"|"d"|"msrc[d]"|"(msrc[d] ~ /^stamus-[a-z]+$/ ? reg[d] : d)"|"mfam[d] }
     }
-  ' "$@" | while IFS='|' read -r srcip matcheddomain source family; do
+  ' "$@" | while IFS='|' read -r srcip matcheddomain source alertkey family; do
     if indnsexceptionlist "$matcheddomain"; then
       echo -e "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) IOCMON[$$] - INFO: DNS query for $matcheddomain from $srcip matched the $source IoC feed but is on the DNS exception list - no alert raised." >> "$logfile"
     else
-      raisealert "dns" "${srcip}->${matcheddomain}" "$source" "$family" "$matcheddomain"
+      raisealert "dns" "${srcip}->${matcheddomain}" "$source" "$family" "$alertkey"
     fi
   done
   rm -f "$dnspairfile"
@@ -11575,7 +11977,7 @@ testdetection()
     flushemailbatch
     blanklineguard
     if [ "$enableabuseipdb" != "1" ] || [ -z "$abuseipdbapikey" ]; then
-      echo -e "${CDkGray}AbuseIPDB reputation check is off - turn it on (Configuration Menu 2, items 12/13) to include it in this test.${CClear}"
+      echo -e "${CDkGray}AbuseIPDB reputation check is off - turn it on (Configuration Menu 2, items 16/17) to include it in this test.${CClear}"
     elif [ -n "$testrepip" ]; then
       echo -e "${CYellow}AbuseIPDB reputation check (SIMULATED TEST - live data):${CClear}"
       reputationemailblock "$testrepip" simulated | sed 's/<[^>]*>//g; /^$/d; /^=*$/d; /^AbuseIPDB reputation for/d; /^note:/d; s/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g; s/^/  /'
@@ -12153,6 +12555,7 @@ webpublish()
     echo "fetched_uh=$(webfetched urlhaus.meta)"
     echo "fetched_tf=$(webfetched threatfox.meta)"
     echo "fetched_qf=$(webfetched qfeeds.last)"
+    echo "fetched_st=$(webfetched stamus.last)"
     echo "conntrackon=$enableconntrackwatch"
     echo "conntrackchecked=$conntrackchecked"
     echo "conntracklast=$conntracklastcheck"
@@ -13453,7 +13856,7 @@ vresetdefaults()
 applyimportedconfig()
 {
   local importfile="$1" keepextdrivelabel="$extdrivelabel" keeplogfilepath="$logfilepath" newfswatchdirs="" entry oldlabel translated=0
-  local keeptfkey="$threatfoxapikey" keepuhkey="$urlhausapikey" keepqfkey="$qfeedsapikey" keepaipdbkey="$abuseipdbapikey" keepaghcred="$aghcred" keepaghcred2="$aghcred2" keepphcred="$phcred" keepphcred2="$phcred2" keeptdcred="$tdcred" keeptdcred2="$tdcred2" keptkeys=""
+  local keeptfkey="$threatfoxapikey" keepuhkey="$urlhausapikey" keepqfkey="$qfeedsapikey" keepstkey="$stamusapikey" keepaipdbkey="$abuseipdbapikey" keepaghcred="$aghcred" keepaghcred2="$aghcred2" keepphcred="$phcred" keepphcred2="$phcred2" keeptdcred="$tdcred" keeptdcred2="$tdcred2" keptkeys=""
 
   alertlevel=""; alertfeedonly=0; dnssharedhostsrev=1; ipexceptionnotes=""; upnpexceptions=""
   . "$importfile"
@@ -13464,6 +13867,7 @@ applyimportedconfig()
   [ -z "$threatfoxapikey" ] && [ -n "$keeptfkey" ] && { threatfoxapikey="$keeptfkey"; keptkeys="${keptkeys:+$keptkeys, }ThreatFox"; }
   [ -z "$urlhausapikey" ] && [ -n "$keepuhkey" ] && { urlhausapikey="$keepuhkey"; keptkeys="${keptkeys:+$keptkeys, }URLhaus"; }
   [ -z "$qfeedsapikey" ] && [ -n "$keepqfkey" ] && { qfeedsapikey="$keepqfkey"; keptkeys="${keptkeys:+$keptkeys, }Q-Feeds"; }
+  [ -z "$stamusapikey" ] && [ -n "$keepstkey" ] && { stamusapikey="$keepstkey"; keptkeys="${keptkeys:+$keptkeys, }Stamus"; }
   [ -z "$abuseipdbapikey" ] && [ -n "$keepaipdbkey" ] && { abuseipdbapikey="$keepaipdbkey"; keptkeys="${keptkeys:+$keptkeys, }AbuseIPDB"; }
   [ -z "$aghcred" ] && [ -n "$keepaghcred" ] && { aghcred="$keepaghcred"; keptkeys="${keptkeys:+$keptkeys, }AdGuard Home"; }
   [ -z "$aghcred2" ] && [ -n "$keepaghcred2" ] && { aghcred2="$keepaghcred2"; keptkeys="${keptkeys:+$keptkeys, }backup AdGuard Home"; }
@@ -13474,6 +13878,7 @@ applyimportedconfig()
   [ -z "$urlhausapikey" ] && enableurlhaus=0
   [ -z "$threatfoxapikey" ] && enablethreatfox=0
   [ -z "$qfeedsapikey" ] && enableqfeeds=0
+  [ -z "$stamusapikey" ] && enablestamus=0
   [ -z "$abuseipdbapikey" ] && enableabuseipdb=0
   resolveiocmonroot
   dnslogpath=""
@@ -13546,13 +13951,13 @@ exportiocmonconfig()
   fi
 
   echo ""
-  echo -e "Include the URLhaus/ThreatFox/Q-Feeds/AbuseIPDB API keys, the AdGuard Home logins, the Pi-hole passwords and the Technitium API tokens in this export?"
+  echo -e "Include the URLhaus/ThreatFox/Q-Feeds/Stamus/AbuseIPDB API keys, the AdGuard Home logins, the Pi-hole passwords and the Technitium API tokens in this export?"
   if promptyn "[y/n]: "; then includekeys=1; else includekeys=0; fi
 
   { echo "# IOCMON settings export - v$version - $(date +'%b %d %Y %X') - $(_GetLAN_HostName_)"
     cat "$config"
   } > "$exportpath"
-  [ "$includekeys" -eq 0 ] && sed -i -E 's/^threatfoxapikey=.*/threatfoxapikey=""/; s/^urlhausapikey=.*/urlhausapikey=""/; s/^qfeedsapikey=.*/qfeedsapikey=""/; s/^abuseipdbapikey=.*/abuseipdbapikey=""/; s/^aghcred=.*/aghcred=""/; s/^aghcred2=.*/aghcred2=""/; s/^phcred=.*/phcred=""/; s/^phcred2=.*/phcred2=""/; s/^tdcred=.*/tdcred=""/; s/^tdcred2=.*/tdcred2=""/' "$exportpath"
+  [ "$includekeys" -eq 0 ] && sed -i -E 's/^threatfoxapikey=.*/threatfoxapikey=""/; s/^urlhausapikey=.*/urlhausapikey=""/; s/^qfeedsapikey=.*/qfeedsapikey=""/; s/^stamusapikey=.*/stamusapikey=""/; s/^abuseipdbapikey=.*/abuseipdbapikey=""/; s/^aghcred=.*/aghcred=""/; s/^aghcred2=.*/aghcred2=""/; s/^phcred=.*/phcred=""/; s/^phcred2=.*/phcred2=""/; s/^tdcred=.*/tdcred=""/; s/^tdcred2=.*/tdcred2=""/' "$exportpath"
 
   echo ""
   echo -e "${CGreen}Exported to ${exportpath}${CClear}"
@@ -14393,7 +14798,7 @@ collectstatus()
   feedsbreakdown=""
   feedsoldest="n/a"
   if [ -n "$feedsroot" ] && [ -f "$feedsroot/ips.txt" ]; then
-    feedsindicatorcount="$(( $(cat "$feedsroot/ips.txt" "$feedsroot/domains.txt" "$feedsroot/hashes.txt" 2>/dev/null | wc -l | tr -d ' ') + $(qfeedscount) ))"
+    feedsindicatorcount="$(( $(cat "$feedsroot/ips.txt" "$feedsroot/domains.txt" "$feedsroot/hashes.txt" 2>/dev/null | wc -l | tr -d ' ') + $(qfeedscount) + $(stamuscount) ))"
     feedsbreakdown="$(feedsourcecounts | sed 's/ *$//')"
     feedsoldest="$(feedsoldestfetch)"
   fi
@@ -14780,109 +15185,109 @@ done
 
 exit 0
 
-#Signature: sigmon/1 project=IOCMON file=iocmon.sh version=2.4.4 sig=ecdsa-p384-sha384 key=sha256:373d67903a61dcaf45cac1bd1af69561a24f1497a744e8cc36b732b124cf995a pq=ML-DSA-87 pqkey=sha256:18a1b9ba7caff5565121beb48df032863c94acce406b3eb79374b04b8ade50de
-#Signed: 2026-12-27 18:43:53 UTC (v2.4.4)
+#Signature: sigmon/1 project=IOCMON file=iocmon.sh version=2.5.2 sig=ecdsa-p384-sha384 key=sha256:373d67903a61dcaf45cac1bd1af69561a24f1497a744e8cc36b732b124cf995a pq=ML-DSA-87 pqkey=sha256:18a1b9ba7caff5565121beb48df032863c94acce406b3eb79374b04b8ade50de
+#Signed: 2026-12-31 20:31:11 UTC (v2.5.2)
 #-----BEGIN ML-DSA-87 SIGNATURE-----
-#kJNKZ0QEniyn5/o+gcxldhH8Frsmv+ekJSdqnQvyqf9qbAuMsQqiSigDqOieab65
-#uGTCYIlzl/YyuJlw/k64i4u7/8NFeqvCKo35u9l+S9WrEuMKYeo9i7SLZ11qOzrh
-#pIlis/IPiI5sQJgogi67IdRTLr1odlqfMiHAxaujNyIB5DbVFYKGiSrjOs7+1jna
-#ZQiJT5S1kC7L/F4LsHuCtqdZhd/XJM7IBTfVCavOtq9AnJUZ9DMACZj0mSDfInTE
-#Z8Qt+aRs/FwI0yckv10XMNhZFtNj8T7txprgF8yhz7A1Tb63kzgu7jD4QkWlyWzA
-#beCMqbsHgFD0RUeEXRgmGS5YkjjRQKzX93TJYYeJRVCqCwxhnINC6AA+PZUffvnO
-#aRmL6Waz1eosKfG2K/5JI0WA1qP3TDxP+JPUB8mY42fUt458luBJdpVJzsHOL8JP
-#u/5sLGzqWzJdL7HnMFgB+apUExl3TOpPOFd4ZTboG2Or0c7OVkUJGFmY+dOVgb/I
-#I+45RgGHKtMtbQMvTo+eUMDxtX74d8qq73Fz4JhNO1uUMTi8NxqNc6tJlwPq/CUl
-#q3JcqljaWxEpIKkiI0yXBSQxwWdChdiV806X4npdZMKTc6i+M7YixOVR87GGWbxi
-#KihX44XHeyBrAPcD0QBiINZl2qQIxcaLEWrke/dUAkBEh9ALPeD1dGIr2VupWshy
-#AomlBvMaY9pI/awE8VKwRif2366/P2ChASnUb8N71OvTEYj6xZRwe487ZOp4lSS4
-#+6P1Q46SQmXVDmxE/tgXlR7/yDeFknv0nxBJnihJoP2Q6d21HGHRdJ2+Nx4DcIiW
-#5OUYjR85A2OrAHJ1q5Lrbe5Su0ZjwYR3HVwCE15Xxxda9/VnBZKVocBoqIZn6fYo
-#P+Z++BQQgLSSNm3jwV+MR0J02lXIWvLEcvVO0kja0JaPgzB4JhUQDCk5Vz6MsJab
-#+UmRXGRkub3kF4xsqxXV3Ln/+PCpFM2EaGQoYjr5qAVBtiYNxNmq8IUI6/IAiqoY
-#OX6nvr9RfA7EKq3RKvm17F6p81pknhnP8k7+b/u+AVT+QtAgWi2tZ15g1lp/+PlJ
-#36BEGPQj8NoJ2GaQAqFjWUiRo0lyQg6nmLbef14KXMEJqYfW8ZP3hPDrMTe7OJJN
-#DH3qeu/JgnxqJ+obNF+fylrGa1a5MmXNKSNF6CxyfITU0aA/rfEerWbCS2hQJb/a
-#r+hD9A0KcajULjbXJSJfeNTTrzhicoBUJZ9s97s/aqLRwy0ViQ55Dpgvh0lu6TVO
-#RGOwK7CtTsYNTiHiv6PURuMiOh6z6uQHeOD32+Lh8y9jXdj2pmTH+PVmw8YPMzFB
-#/m6WjX3GJ9uMVBAILYLtt8106G0MAdeTQFkBbrF0MSrEkzW7JgOrNgleBtOsWpB+
-#Ad0dHC5BJBdDlCgYSs0C1I/SOeaDLQdoQFh1WNRPzcV8+6Xd95eCSoDDQBjaDbe/
-#aE2hN4UHda/gOlpXFyMp2m8h9lYc1cRS6biO/+ZmdH4bMXXXaXO643UofBRxuoxN
-#ccBB6tShAzeTqjK5Kk80WpGjOFLNTvX7Z7crRNOfatMc+bsmFULEnmc4tdD01MQC
-#o9LioucZAB+CWghAYFfylozm/BXqZjZTFpOFkBZrNZiBVe1IA/cRce65mXNHXgqA
-#nUIWwtoAMTJ3nDNc2NFJ8jC+xv0xi6I5lR8zNb/Cbe3xzvzeITYLUn4ABzv1Mhpu
-#iiHv/Oaxtvy7Tp8KetS6eg32FHXn9ExonxfYbVZB37rbnjNBSnnSgREe3jiN0Xk2
-#cz/BZQHhkZQ8QxuUXVZfFuuk9e5o7n+PbPwGjWZ0OAuUX3AofKO2uxSc8xCyxGKp
-#zBicQC1Eflk7pXrAyAls8CdT1nMLWlqYVzbLr+jjrRy7Tu9S5oM0+F2uRp0tLNpp
-#sOc3REsOCS7TZRb7yTnEcuFcBrMj0VCoDhOW1EEFBfyjCDD+rS9P0G3nWdiTL4cy
-#o0eZJAw4CphOdv8qlNHRyAawQjqOAChAiMQ2RHvS+zwWudCnMDEusvUxQMheHYiC
-#FPeOSwI+U4/O+XlfzzKBYxesWdGk/whseTAp5DLQg4w5k/ibGNf1MMJ8vMOHVmnO
-#FEKiZnVe67dWtcHVzQ/GDr4BzC+3k4cSTcQsHjcX3cu1h/HmKnQLNFCMOZjBGimf
-#rgQ7DIii7Z8MmBCa4BFMxBlUHk9CMjVsnWoddbdLNnvgJHKmiv6krr7glA7Qs2mR
-#VcP8Ar0XJwDTGr6DU6y4MmtyURHLw8dS4w4wPwKSd+jlEyvJ1l1FzDdbuYJYAr8s
-#MTQ7rhqLLKh9ll+uAzRp5GbkBDR8BKOA6rvQTP3Yyc5iBUQ4+gIB+zmAWSDEE4Kx
-#2cx8li5iL9ccFKHLAcnNe5lvW448/MjRdOys+B5TeTN2VVVVFcb3rymfbGZtZ+im
-#orwlrw1bOmyJlTfDFYV4qAzIFHM/64qZ0dIGcJBR6V5QDljgnt7QOWDi1ckOzfk/
-#5eWzLkVpXJLDSBpx8Y2TEfnUF53En+LeWEUlpu9esbT6A2EHnMNBf6sAvtrHCsDZ
-#bIqjVBIV3m/VhoGpdZ8yjsfVDpYE8OFE5KjfQeTkDinUCA1ynB3hDHNOe7yNAvwl
-#B0fIROnLpRaaaIHbc2GrZ9n7EyXfKY9inasN28h8XcZi4kdXvB7PU3VO8lwpvt3k
-#/6NNwvveI5x52ZXlFfA3MHI3lsRQhRdCb1VYu25yMfJpuwynidjgXZ6VwyTCrnKI
-#XEcBd1uKj25rjgPI+5R4DvOKF5ippk7HPdyt5PuV8rt1jVzTEwzXhH2/gjuLU6Fd
-#ySBUT8GVgjo+A2gmBTETJ4NeFPv67w/RasBieiqpzE67Kg7xQHm3PnZUa6ASXaVp
-#X4AoplFzJz8HAQ6QkepUPB3lMzopjw4qWcXyhDhe3qmIerHygfTJMJegii1B50/m
-#b5f3yuAekPXnbyi6vh1ffGj91K820XU2puaJmo4MZMw3LebRjjOpDOrDiVjMiJa9
-#MD//MjCWOpOSBHoaL5laV9ehTGUCgTdUNsiHGJYbDwa/ALr6hjGjx3zhajV8f//4
-#6QX8fkuDA29aGRkCmhds4VZgijbmCzm3pbPsUzVMnKgX01qWjCInoLWBLJjuQC+N
-#pALa61BBHd/gkSjRKRTMoAk9Bw359YFEtz8E9EvMnrIyVWitBmcNj+OXpsq5hK9x
-#EBBLsB9X6+desI6fSRvehqe2hIqU4pzJMP+nWck7q24fEG4mZzjlO0QjkAJNaCRf
-#J/+Cj2f15zMXg3pfymngXIyILQU5BA/+nlgWLya/ovurfEeMS6u41CY5yOHUvKRs
-#xAtsxmT2rkUhMXNvCrVqlmMHnXzCPIJ16V1sVAVW+E9RUJ1q2Qh7qT1kCiEsNH7O
-#owDKTnGX3F83m8UJpR34lYooFi8uWGoYcho+Ehz7m41+cZPlUw2dPxx3V+XgI722
-#vpw/+ACNa4K5IBJ4bEQBVrCsNgIvuOPsiiwO2Sj7NDZpyvPqaB7CtDq+3eS+QP0D
-#GiokLYxjTZxt9HXJdHwvmas26BOEawkvBhm8AmbuFPxTGlkde6w2WXaHmyco8iLt
-#HNRMwElk6OG3HWiVpgSsknO/0fk1Ol8qEaMJtm3k18kI0BgcNPdoIw6B2eB3XSre
-#fFiiLjZnH2NGdFALF0RTQcWmsM+5WLQexyzaWiBQrxgkjsxewTjPWYlXdy0kc3Bo
-#knnXNwCR5ig66twOamX4hp1B9xCoq8l8cmDAiJngOtJSyinuravPqF8GOJGVhui3
-#yryIfw0zH//E7gtz+OyJJK8RmwRjndHWxmXb09JeMA9UXfin6rlKX8SR5EA9CTZZ
-#oJPBNDjy/T0a8qlQi9OhECUdw69k8BBU5PIppsWYT2FcoYxA1PQu4po86vSycD1K
-#/6diqexCDwejeyA7gHGKb3BYb5G+SIuGXfgc52LQx1s3NQBqwXWCkleZgxVvEiG6
-#t7JRtVWC4cqhXBSskASJe1+1xKTfCd3zvSC0WoiNO5TOXsFXrGLFxLCgN4h8xmbP
-#DqKNW3DnBKez0V9qgkMzVKSaoEyagh5DP/WtyIw16k8nBbqfqETAF9zP1XTd5IGg
-#5TGeoA+74dcm8tAWtdgSxhXzECBpc+Jm1xQYFaSlmc8ZYaAoQe6XXfQ9Nhi0YS23
-#qe+y8fRJIOuaQseYIxXkPqHAn3yPVfxXJP0i6s2hcBMsNlj1eAb3mYLN21CpLDsr
-#Z37fwT2+90RvFIG087iZuqnQNug5NUn9P++CaXLpIfFFOUfeIVj1oimfICqnIFcp
-#SKfUYyl3WcUklcAv2mW6ikDiFz8udFPO/DTYhUopA3xO/QinS3D6dXIx5WnQ+3fL
-#0d1RPM8ecivH1Xv6W5ZWzTkfXYg1vaIfQDnbjLfBBT/e/d5xSnjA2GvTVax/rPIl
-#POQK3xLoJ3DJ+EAJ/Lv698IK6rNEYH1jj0hGaI/kz033Fkn3zRQrOj4uobmOyHih
-#1HfZXKKVCcuAtQaQ1WkQ/pzpNuP4Wus0LMl/khA1/R7Oo+y6zO1Zh1stpV7HwVL1
-#37zjrjo9JT7lH8xYb6CTPwXvAyJrA9Kg6PcW0YqyoPj3kpgkpfjzxM9TYDNumHFk
-#GHJ03KU0sW3xqPiZWgyjV9Rd9AQmbG3seFdx6dC3j5O/zi9nlW0o+j8pkHtS2Vyg
-#CIYs0zoK7dPpJI0ribcfTurgjLt7oKke/1OcZJL/H7jYh9XWouQHuhfyagCKTy2N
-#Q0MqK+fxMMGOTco3JnJ1YLPecjC6QuJzpQl/sEQGhbh7W5t54/cSiOXuGKg8w8pv
-#zylhbv1iV8ozqMyKFvStWRBQGEVyYsiCeSv9cI4o17o0P9AUf/4Ioh22ysdaZGPG
-#N6U6MyJaJj8qCgp3e+XArTH6n3fyQCXZQMykYfvLFNRcDuPzgNaqgLqSaiiwIV2H
-#zlgQp8defp8MJE/+bKg/zUNlPvCDh5d8oDxX7SfZDCYw/hJVa8tNKKI5OP3XaT+D
-#Dz6ttisM7SKQ0fDV6HjjCkrj2+2jdh6RLgSToVka7kLaEJgkQmmbmUQfCpfA6mFe
-#h8X2LABTpCdjQfYurVmu9b9ObZLvl+bhOXnHjxPId4BErliREn9lI/M4kcGhi2kO
-#qo9iBN4GChBRGx4jErMA9fpULk02YXspWvPsn3qt8ALFA3u40bF8ub4Z/j0U195o
-#UwaCk41AA6FVhefIcBP/CSadFGXdb5eX1BJnfibJw6eEOqdlKi3hx/OCOX8okYk9
-#CurFw6Aj9slXi+0iIJ9AJVKQX7Cge+S3j77eokHA+lDObIUb9QwYbtvRMwX6vxJ8
-#E7vEqTvbPqZSuRj3Qg7whogGwS5viaP8z7WPIg1emyopJYcgz1QLtEe/c2p6/y+7
-#gSn0BH1XSM6tT8LzXscTQgSvg28yKa2aBZVXHXB+0F1k3OGNodmbl75yjGGptKym
-#EaKKHvH9Lg3WEzMziaYqvVPv1OSDPHr9FB2I/nJxqN3WiuFRUrnvDNAyrAQ3Qysy
-#KUSdIKMk24FRs0/7VnQRHaDw8LJZre6eGvTTxxu2aSy/sOLQB34YRid+46nR+3Sl
-#iaKfpk+JLlxHzLX8h+sW7AEWK1S/NC535Vt2Nq31uMXX1XBDgeEsDiVdKZSgjVjO
-#tOEYCtWNV0MpJJYoPzb/bFXDDJbo//01jfULbniLP1jVg0YfgXnASwINzdmxZJxG
-#ol+a453l7/k/oZp4PUcM5bss1s9LUo2mh6Df8hWod8449bRFNshJuIFZFiVQCjBk
-#xsGAKsLlYMGJeKvYEDZbklpRqrgEtxn5Sn30TB/CnRNYGSju0k1N/3QHlt37rmno
-#JDCNAojUw5jMWYsh88ixrxk7YfRyqjeNOSCPROWva7CS1b6yKe9ts0Gy6xwOoD3+
-#jGo3s8Ip7Z+0TgAtRsFS0hbrPLHyR/KPGd9OJ/wCY3I8gJ+bViepgbTXZQ+NWvpr
-#K0ivHnLTYK/fXynwg2bcFvUZSOea+HIKSHVngilcKIk44XKrv0T1+q09RPR1vw0T
-#t7Lq9eBO8x4asavyRVrNNJfbtFLeIeVMUFwOi0bXV3ADPnD/Q1ycAQIrSn+FkbvG
-#8vYEJ3G+4luJtvcUGh+lqdwgOFV+t9ToJrO9yuX+AAAAAAAAAAAAAAAAAAAAAAAA
-#AAAAAAAAAAAAAAAEBxIXGyEoLg==
+#tIA4hcSaONFJfji/kmyx2+Az8LgJCv56x9E7D5ABw4xuv8Vb649w3ZS4yg7d8Zao
+#VMt8n/qP6zdX+x7utRdpjyJrbxJqZRQnqRnqOzmTCr1ihR8exgnOiDNi3o5VPlKe
+#oxNLfXYXNgYHlajpgR6irLcVhtczDIQij/QuT6kAlFRCsxpfBbc0wOx0TIY/pbel
+#GDm7YROl35B4sYT5PzareZgociWH8RZJGd11ArrEQCg+LDfcn/OwQ05o6g6JdHlE
+#vMRV/82yQz1tmddA/aWifZb5AE3zvNwM9tYV22X/LnWXH9ScgA3HSk+naDYiD8P/
+#OTpxM76UliG90qMMKTP9iI8s9ttnBNDTQJUxqfLIVus6gAocvtwi0rBGiDs4rMCI
+#IXjP1IpQcbRZ0+KzPA3BZpariPA23KBiwzf+JXsa+HAsems8eZU6nrRqur9hNAFd
+#XLOCWvxnhUmOM2IjXT/YKHdGGbVeCRdsXvnqVIn2Ad2Wv3/xBX18zZEW/cKOmQ+a
+#0POHVCCOHsD5He3owi/NQihpHS9ylwJO+5psGtBqumzUhRq1tPSMdEE+3IgQku4m
+#sa8FD6XamqMds4blQeCAJoH2IEurtUgbE79zzSICuEBfoHM+GVAip0mIiNbH2w/j
+#yXiYyZh4sYMxKEFodVaK//JAAdlaijkLRfur45tv6xx+Z6CO5KgwmIIhF6s+yBOV
+#km5VxYoQOVdZeykYo6Dh7CEYHUT3ZAJrKTyK3hV8Z0M6uGqbRn1ULMSP+hFrRxWG
+#R4qu+E37F3Fc8Ejum1pOkYuh3X8eaL282/2vzfAHIv2H6F2GMmMLS0EucECpkixO
+#ljcNP6ckgRH1xR7qVN1FWN87dPzWilla6B7Kiyqd4Y646OevdUxNDxiekjhZ+NEw
+#ci1KaayYz+XTTyI0Uu4ZDEB8cZ3wL+KVi+KTfpBXvOlkLEmtnOYeAJthG+2P87Uv
+#n+lKsRcoA0x7437NIfm5Uhr3ChHuw7pw4Y9Kv7AdsywrqbbBrMK9DxFLbr2Smg0J
+#QFFQx27/n/jZ2L557Ljv8+PbxUlezgPHAbweQ7YkufzzyTEox13giWyd44wRgvWh
+#k9ZGGO8mWWHSNyR8uVgbvlZvcEOxKfQY4NcXaJz+FFN7YNLW8puLf7B9O/i63DDb
+#Rdwt5jw83t3FnLHuR7XWfnt0O4VLR02z9PW/sQ532Z6L/xzsgBuV/OiJ4p5ycqPA
+#YESGB873N2lo5tBtXX8BRlj39UX6YMbvcocjNMUfAHoSYbIyPe49rpUksHuLgG9U
+#fiTGqf7ypVzOv++Jgi4jpOqQ1SttlPtclgk55+0alN2JAcFPAGp2MFS/VTah0mcv
+#gw6HMTqQVj0d0OSiph6IG9FXuE0VeSS9bVSgCxJGPyWlMmUDBZ3Knvds1fZSXnDM
+#SGGJ14E8DzdqOWwnArpK3qfT7HQoRtMSohrwZSpjfwZcdLOknHbQIiFGkKi6x+HE
+#GpmjjepneIS4rYbicoY4PZUVnqgfq75pwgJqYpMlaB9prYwi5aoUL67E0rc+ynmj
+#FJ1qOlCraC8b03w7uinMtZRlm0qHop6jt7McrAJ926eDpfJdhWbsbFdu/B7AxvfO
+#etmA+RYsagKQQTlIfOitHnEbxwzWFADmluozRTAMe7O1p9oIhvmWRSnEnIF+8WmE
+#XaMd4+Yf5itrnws4nIyc3IAkMxAO0eMXeZxVvrmx0gdhOhnKSXfDZ0uugQRo4kzk
+#78XMQPkRTZ8cQzClsWea20KdcS8noeeOa7+e7sKqp0+kUsExOpaK1pJxbOoTphRr
+#ltKt/S2pQzFm48iznEGTcUk4fmhsJwCN8tvtlO3T4Rl+5Ekwakb6xVywJLsOzvlZ
+#7anLSzdFVrZcFkiifZTEz77h7v2UCzAPa5PGZNWkJBw3/7o0cDHg6rYRVf4XlQ/X
+#9+N1iODdwBiMdC1j5SDsfXo1+T5c1OLLlsiaL47xAb9OeZIgaTwdjS3RUl7gsE/9
+#XhtRdMPBaP4zwlQDBUh1NWyCsnFGaEvEX1F/3Al9SDQoKKXNFkQjzatwAEIIDr8Q
+#ry2nDmOKmNuoTI2Lm9BCjss1PtdL7As0mIjuzCdO1gHxBROhwUMSclwLIPVRknHZ
+#5mPgfeLAC4rxWckjuQuhZhNyC8ntV6zi5/yMcBFB/titA2HWyzP8v5Hs8ISYbnx+
+#TQr5MwxXJbuUxaRij20/yLDl01ujp1XBTMJhcBkwFUaePbjPZlXxMjBBZM9iJXt2
+#7xZ7Ycs7gYBObp9yJRFJ99pV9VyGL9D7iGN1XBwLGwZ/0TK2dNsS64QoOoLalL9X
+#hAtjXBdiw7fDaAjcSqBhDK1VZ/16jHRSOX85YlwG+4T2KaKXjBsjdFV/kS5eB4eT
+#GuyZtKW/VcU9476kOzXmknfaJEqAprnm6sMqTqzoVI7B301BvLrY8U6i0xfX7s6F
+#xkMZ1AB/2HGb/5bYm7Lr7E0oXEVj5CVZp0TD+occZLvK0vS6IldIpyMpVZp6hKmr
+#IONxt6oejwmF8s7nSiwQKvpVywRA9YwIWNm+6oXuTkw9HFE/FV2iTbeItNXLTddk
+#21/EpP8OLKtdaBkEeulvORwvCsjobRSgdoQhvUj2zs8wnU2zEVYinA8w2xO+AaeE
+#P/5sr+sdlD/G1tjzQvE7oNIHy1i7RyENsCoy0nMaJ5OMEA/RF9qTlC29OctVKCP+
+#NDolbuRzVwFESv/NQkxB6zoBGju/TuUsEmisf5QrP+tqPEbU4y9kvX9vF6VfgLNt
+#jE27KdxqAK7eV8/SPElsiw1fjPne8THtayWbZnpCuftXVXoNsyzW7j7F7/SdebzP
+#nkj9crVBGFaCKp0kgNMbastq7apFYnuaZTZjv6cjD/6mTAi6wiLX35zufIwSSL26
+#5HyvHx3XoCaJlnwwa2zmRz5erRM01FTh25Zn2SBTdTsRYt/arKGEDkyxFuNr/zEj
+#IMn6BA7crM2Q49Ea64qBTWn6ZlK5aUSRVf7Y5Fe6pXYKWicx0V/g0hN4kHJ13mJs
+#7hAhRCVEG1qIi+C5MbC/iLms0uBp7eKKKkeUDGVrdJsDEFGyfex4ABF5I8W8moP7
+#g9uDw2wOYfpjQuv/dPEcJ17foJWxJMsqCTAK90MU+VWiz4IDBLbAWycQURphT0Xf
+#XyQI+sVRu+XJ9BCNx0iWwrod/3MijeVe4ImNw53qW1SAvXt3k/QKJKQ3fuxUkfMh
+#KKpTVdmYGOXSegh0uwKQ+rpO51HEXIkI2JHkNJ5zGNTu3rAZpBf35xz79Og8p6Ho
+#vHlD5madWrP+bmtHJws6+vRFyz4GIkNqqd6nk12au5STYDZDP0TyXnzPWGo312JX
+#2ehMhhs8fWFp5ZUrKGQP43e4MPt+cj+N9Q+N13OMvLMyt8Nb22oadizVUkqRG+2Y
+#ItaWYvtzKwInefhAgo3rEjBaIspnD1mfpIz3miBbMK5YXhCwjjTwOHPmImGQhTmC
+#pE/tj+KhmaWiNqiD8xvzyvryvVhetKaL6zTDu6vWzaYHVdaaq4K+u+/d5x0Yhzw1
+#KEg2WTj1GOK1EbIR+JgnAcRfbULTDCuErIHegiXQ/FX0To6kekVzTIjBy5h9buBn
+#c0Kodx3jHcI4Pif0RRap58Iujm4Ieuo0Djb2rtF8x13EyGO0D4+tQCGe60Vytsub
+#+NqyPokZUodxCKt14ic1t1XnpMA/ff0dgCkAUN9QOxN7RUpGqcy5tqXvT9fEgf9E
+#WGVC7e/POPImPJ/JJ79QQox9aavvKT8o1XmVkYOxFOcI/lUDGghKMEmWlx4EeP+H
+#2ZW9unHgHt1KWV6KA44OOEr6z09cGYWM4AYYMHpL7lIYmDgCUoEITNQh+zYeoYBg
+#SSKXJy8N3wumkLg84f5FfYYKlF/IKK79PQ+EFuWi2N8r0tA5BFruLNrNv0yoQb0o
+#p8gANtHt77iB7S9mX+6x2T2vSf+HPAe3jB9HcUk1zcJZNkLyHieS56Rv9ovYN9nu
+#pf+3mVMNxQbNyOB8bJFYYLmjaGGAf7x3gb8cv1qSf18R7ORAJDC5WpF9GOerdgu0
+#6ftBEXRgeeznwQ3hf5CsqQlIzxFT1aDoJcstOowIX5JyYMZX/E7NzNcHYWduEcWk
+#Yr8o4lxYd64azafPpVkGwq1LHVUvCMjy3cyg0UsLNKS82tNrJb7NuGBz2+p0b1sd
+#HBnB1XaQVEUDi+kFU1P3rOQhZQGxppN8cGu9qfbctj8E5Izl4IBhm78+f7zU3XjY
+#cAnbVw6430jcgNrhs6B3fN0T16suGwWq0oTd4NPp3bje7OCg3Fai/oJtV3jOWUCQ
+#K+Qgk5MsplXRMpEimmiI9/0zdbaepF0TOGJUutOHHBQrXQyO2ifRlfosvFtlR5uF
+#7vRCMepj2uYLsdIkyVubNNZ754thixtX25+gVlhqvEfG1/L0OK1NSZMxWd42uS20
+#jua+kxBHYu20u8ajl8ykgd875OJZKXu7nYDVTfVELnkSVoTYxu4MH40P7ghxk6s8
+#ft6GSSLL+7WCO4L1aX2vysKBhs88w1CAXxcjaFSV3N4JzAxNP0vYmDgHK0S5n3g2
+#Sfnh+hOLUzAaBOYEjFXftty5hP538EN5YosfLkjt0+7hk6PTZd13G5dz62+Dtc33
+#wWFQUzFYBIQxmK+I/svenyjnYELu+ASojrLRDN9JH6McXeSqRBfEw3HQpExWASMx
+#NIOg9UZrvY6Of1d4E1jbteYbiYEZbueUjPl1SnyDNcYycTXnpmSk1JgN7SQBjXT4
+#NhIpAzCmiGTHmHCH7BHnJqm6vMYqMwcnhXBgrrDXFl05hngOUYNOa+/y5vbFYBjw
+#TZaaR7ljt2Hxb/qyY2mStAeexu7SVV/2YQ4u/auiAipqndUXDDKEuo2YXXDohiat
+#OFiyCVeibrE+rkBsNTAvnUnQQo5ASd8VlfXFchVg1GZ2pUnYfM9ShTZHyMmkADOR
+#UjPA3wGMgpPHF4dBokotgyaHMNRkhvUMGLtxatCCqMxoYHY+QFmG0zIpoC5n+PlY
+#jBFpgsetxEnxWrC/qECXykB+tUQ1Y5LTmkK4pYm7vTl00aLC7nELoHwm/cO9ggZE
+#JeQ9H6S1N7itzru2QGSnhduN9wmKDprqa4xJ/5MPM+6sCZp8tLVWhjnaZM2VotHd
+#OqaL/2KUuCD6XrB1I1kuJQxW8gjoz9deZVTFOhalCWYYazrdTLuvEKW9y7hujEwk
+#8MWwMlupCf+nXZG76sVVKISTo//Bw7jk51oQoJrg/uMVY43TmoMtUibURT/lMCaM
+#E5tz5ftBzfyenRAL0yxjJplFl+K9lUdHY2DEgb72zewfik8KRyDTKheQNMZ9Cn5Z
+#AuBdx4efhbbrR86+WIEI95y3wmzDDdJ8aBc91YM7awa/RO6GQ4ZxJpc3clmE9/b5
+#viwV1EKNIftYUhP/lz4Vnhr7oIy0WrK2clEayP6eC9TQ/cHNWMqpL2cgPBI9Nmfz
+#ZkUENLUsU8a6ypG+wENuvH5r9BIdPjLdXkXpwAHXZbjsTj9uv4/8HjV7o57/u5lt
+#TYyHp43k4zS6NCEvzswi3ByjFkMRyUxOvp/wo1Hsk/Q3WIp8X8QWqkv711Ch6xKi
+#eRKacAcZJDl7Xc4t4u/xR3FZdktsLqNgEh5vsntI4bW01wT/3CuOwhjxX+lxG/qM
+#/wqMZKfhHCl8AOMoAakCVU7cYPurJcXpBwnt58RV0986MRMH28O3eJ9cOgrmBLGU
+#a3QzgSiXQQKzx6MAGYx5DPCgT38mMAn+K54OmDM1eQNFeIZtKgFGBa/xuGQh8Mod
+#NAYqNcWWpbqPPgQ8ysHqKN0dgft9kjuW4XNDrX5PDGunvDm/nR70A3Ky7l5raSBS
+#xXlh1ZLdA2iBgnu1lyN9yI9Nq4QkocUyFFLrA27gJwrxVkLNW4fOVW8+QHjNPZVk
+#2dSxZvxv6QmKa4c7nmdKzoWqTTvLfv60Zk0uxghZsV348CC047179bbQr3W92Y+M
+#xUPbwXJBEFY7AVU2JhXjUT1wGyzfAEc4ctVD6KaaHc9h0lJ2wM8ENLYqjoqE1P/B
+#6nyvej5x4+6S0UI0q5AWzOzGL6ftnPady+mjZqWV7FkaOz5BUnKirMzRM2dxq9PV
+#3D9FUIHN7fZihIr6MEBpfYmlmKaz6RswMTNig5apq8reCiRQbdHzAAAAAAAAAAAA
+#AAAAAAAAAAAAAAAKERgcIiYxNw==
 #-----END ML-DSA-87 SIGNATURE-----
 #-----BEGIN SIGNATURE-----
-#MGUCMQDUEtetp3Ksk1CIgZb4B0+D3NYFxQ0bIb3t8ZwtQxK9uuONt+JlF3jAOHHJ
-#3VUOiNwCMGRtx+YdaaVdGuL/bHjZ5kB4zf6Os7h9qnozcpoyDBRXstfVN2SuLIqF
-#6Vv6bUIhzw==
+#MGQCMDeZL8nwOXTvXAOpMtf/cPZ4Xuy3txM6trNuQ5sdWjUYTsQa82zNEqPFDDFD
+#JjTfBQIwN+fkEMfieYp1nuAqkGHIFEfoNXHSmiGhs26mOGTGm1l3GAHDsXBW5QIg
+#tpYp/ru4
 #-----END SIGNATURE-----
