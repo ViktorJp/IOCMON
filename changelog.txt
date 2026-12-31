@@ -1,5 +1,19 @@
+v2.5.0    - (TBA)
+          - MINOR: Added Stamus New Registered Domains, an optional feed under Configuration Menu 2, items
+            12-14. It gives DNS Watch a list of about 18,000 domains registered in the last 30 days that look
+            like known brands, which phishing sites often use. It's off by default, and needs DNS Watch, a USB
+            drive and a free key from Stamus Networks. A match raises a Warning, as a new domain isn't always
+            a bad one. If you know the site, mark it as Allowed.
+          - PATCH: Added an optional second Stamus list under item 15, with over a million new domains that
+            have long or random-looking names. Most are harmless, so a match is only logged as Info, but 5
+            or more different ones from one device within 10 minutes raises a Warning. This list takes up
+            about 40MB on your USB drive.
+          - PATCH: Stamus is also included in the Threat Indicator Lookup (L), alert emails, the daily
+            summary, settings export/import and the web UI (now v1.7.4). To make room for it, the AbuseIPDB
+            settings under Configuration Menu 2 have moved from items 12-17 to items 16-21.
+
 v2.4.4    - (December 27, 2026)
-          - PATCH: Added UPnP Exceptions under 10.5, item 7. Trusted devices, such as a game console, can now
+          - PATCH: Added UPnP Exceptions under 10.5, item 5. Trusted devices, such as a game console, can now
             open ports through UPnP without raising an alert. Matching rules are logged as INFO instead.
             Exceptions can be picked from the UPnP rules open now, chosen from your known devices, or typed
             in as an IP or MAC address. Each one can be limited to a port or port range, and can have a short
