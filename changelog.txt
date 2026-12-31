@@ -1,4 +1,4 @@
-v2.5.1    - (TBA)
+v2.5.2    - (December 31, 2026)
           - MINOR: Added Stamus New Registered Domains, an optional feed under Configuration Menu 2, items
             12-14. It gives DNS Watch a list of about 18,000 domains registered in the last 30 days that look
             like known brands, which phishing sites often use. It's off by default, and needs DNS Watch, a USB
