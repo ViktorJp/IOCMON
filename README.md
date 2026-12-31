@@ -1,4 +1,4 @@
-# IOCMON v2.5.1
+# IOCMON v2.5.2
 Asus-Merlin IDS/IPS Security Intelligence Monitor
 
 Modified: Dec-31-2026
