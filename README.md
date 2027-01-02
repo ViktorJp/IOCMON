@@ -9,7 +9,7 @@ Modified: Jan-02-2027
 
 ![The IOCMON tab in the router's web interface](screenshots/iocmon-web-dashboard.png)
 
-This guide describes IOCMON v2.5.2 and web page v1.7.4. Every screenshot shows a made-up router: the devices, addresses,
+This guide describes IOCMON v2.5.5 and web page v1.7.4. Every screenshot shows a made-up router: the devices, addresses,
 sites, malware names and scores in them are invented.
 
 ## Contents
@@ -158,7 +158,7 @@ or just `iocmon`, the shell shortcut IOCMON registers for you. Press `e` to leav
 
 | Part | What it shows |
 |---|---|
-| **Feeds, Sources** | How many indicators are loaded, how often they refresh, the time of the oldest download, and the count per source: `tf` ThreatFox, `sh` Spamhaus, `fd` Feodo Tracker, `na` NetAPI, `uh` URLhaus, `qf` Q-Feeds, `st` Stamus |
+| **Feeds, Sources** | How many indicators are loaded, how often most lists refresh, the time of the oldest download, and the count per source: `tf` ThreatFox, `sh` Spamhaus, `fd` Feodo Tracker, `na` NetAPI, `uh` URLhaus, `qf` Q-Feeds, `st` Stamus |
 | **Last Alert, Alerts Today** | The newest alert, today's count, the latest AbuseIPDB score with its address and country, and how many of the day's lookups are used |
 | **conntrack, dns, auth, nvram, fs-integrity** | Whether each watch is on, what it covered and when it last ran. The line under `dns` names where lookups are read from |
 | **Email, Cron, Router, Storage** | Email state and hourly limit, the scheduled jobs, router model and load, the storage folder and its free space |
@@ -174,7 +174,7 @@ Type the letter and press Enter:
 | Key | Action |
 |---|---|
 | `c` | Open the Configuration Menu |
-| `f` | Refresh the threat lists now |
+| `f` | Refresh the threat lists now. URLhaus is left out until [its own interval](#urlhaus-and-threatfox) is up |
 | `i` | Scan the watched files now |
 | `1` to `4` | Open the list of New / Modified / Deleted / Permission-changed files |
 | `t` | Simulate a detection with a real indicator from the loaded lists, to confirm that alerts and email work. It includes a live AbuseIPDB lookup when that check is on |
@@ -312,8 +312,12 @@ When IOCMON flags something you know is harmless, or a site you trust is blocked
 | Web page | The *Allowed* switch on a log row, a Recently Blocked row or an Exceptions entry |
 
 - **What it covers:** a DNS entry allows the base domain and everything below it (`abc.vod.pv-cdn.net` allows `pv-cdn.net`), a
-  connection the remote address, a file entry that file, a cron entry that job. Brute-force, router setting, port rule and critical
-  `/etc` file alerts can't be allowed.
+  connection the remote address, a file entry that file, a cron entry that job.
+- **Shared endings:** after an ending that many sites share, such as `co.uk`, `duckdns.org` or `github.io`, one more part of the name
+  is kept: `login.shop.co.uk` allows `shop.co.uk`, not every `.co.uk` site.
+- **What can't be allowed:** brute-force, router setting, port rule and critical `/etc` file alerts, a file matching a malware hash, and
+  a failed or missing signature on IOCMON's own script or web page. Malware and signature alerts still come through for a file you
+  allowed for 1 or 7 days because of another alert. A file set to **Always** is left out of the file watch completely.
 - **1 day and 7 days** end by themselves, and the item is then checked normally again. Until then a match is still logged as Info
   ("Allowed by you until ..."), with no banner and no email.
 - **Always** adds the item to its exception list.
@@ -392,7 +396,8 @@ is written to the activity log with what changed.
 ### 1, 3 and 4: storage, feed refresh and scan
 
 **(1)** runs the drive selection again. **(3)** downloads the threat lists now, and **(4)** scans the watched files now. On the main
-screen, `f` and `i` do the same as (3) and (4).
+screen, `f` and `i` do the same as (3) and (4). URLhaus is left out of (3) until [its own interval](#urlhaus-and-threatfox) is up,
+because abuse.ch limits its downloads; the screen says so.
 
 ### 2: Feed Sources, Reputation, API Keys and Lookups
 
@@ -403,14 +408,14 @@ screen, `f` and `i` do the same as (3) and (4).
 | (1) | **Feodo Tracker** | none | Botnet command servers |
 | (2) | **Spamhaus DROP/EDROP** | none | Networks controlled by criminals |
 | (3) | **[NetAPI Compromised Sites](#netapi-compromised-sites)** | none | Hacked or malicious sites and addresses |
-| (4) (5) | **[URLhaus](#urlhaus-and-threatfox)** | free | Sites and addresses that serve malware, and malware file hashes |
-| (6) (7) | **[ThreatFox](#urlhaus-and-threatfox)** | free | Botnet servers, malware sites and file hashes |
-| (9) to (11) | **[Q-Feeds](#q-feeds)** | free | Large, less selective lists of addresses and domains |
-| (12) to (15) | **[Stamus New Domains](#stamus-newly-registered-domains)** | free | Newly registered domains that look like known brands |
+| (4) to (6) | **[URLhaus](#urlhaus-and-threatfox)** | free | Sites and addresses that serve malware, and malware file hashes |
+| (7) (8) | **[ThreatFox](#urlhaus-and-threatfox)** | free | Botnet servers, malware sites and file hashes |
+| (10) to (12) | **[Q-Feeds](#q-feeds)** | free | Large, less selective lists of addresses and domains |
+| (13) to (16) | **[Stamus New Domains](#stamus-newly-registered-domains)** | free | Newly registered domains that look like known brands |
 
-Item (8) sets how often the lists refresh (every 4 hours by default); Q-Feeds (11) and Stamus (14) have their own interval. A key
-field becomes active once its feed is on, and leaving the menu with a feed on but no key turns that feed off again. Items (16) to
-(21) are the [AbuseIPDB reputation check](#abuseipdb-reputation-check), and (L) is the
+Item (9) sets how often the lists refresh (every 4 hours by default); URLhaus (6), Q-Feeds (12) and Stamus (15) have their own
+interval. A key field becomes active once its feed is on, and leaving the menu with a feed on but no key turns that feed off again.
+Items (17) to (22) are the [AbuseIPDB reputation check](#abuseipdb-reputation-check), and (L) is the
 [lookup](#l-look-up-an-address-or-domain).
 
 An indicator on several lists shows all of them, for example `feodo,netapi`. Only Feodo Tracker is downloaded in JFFS-only mode.
@@ -432,11 +437,16 @@ when you turn on the second feed, IOCMON offers to reuse it.
   IOCMON's checks wait for it. The status line shows the size and time so far.
   - Press `s` to skip it and keep the previous list. If almost nothing arrives for 60 seconds, IOCMON closes the connection and tries
     once more.
+  - abuse.ch allows 4 downloads a day for each account, shared by every router that uses it, so IOCMON downloads the list **every 8
+    hours**, with the first feed refresh after that time. Refreshing the feeds yourself leaves it out until then. If two routers use
+    keys from the same account, set item (6) to 12 on both.
+  - If the limit is reached anyway, IOCMON writes a WARNING to its log, keeps the list it has, and doesn't ask again until the limit
+    resets at 00:00 UTC.
   - It keeps each host that is still online, or that was added in the last 2 days. Domains go to the DNS watch; addresses go to the
     connection watch and Skynet's import.
   - Alerts name the threat, how many malware links the host serves, and its tags, for example
     `malware_download; 2 URL(s); tags: 32-bit elf`.
-  - The hashes of the latest 1,000 malware files are added to the file scan.
+  - The hashes of the latest 1,000 malware files are added to the file scan, at every feed refresh.
 - **ThreatFox** covers the last 3 days. Alerts name the malware family, the kind of threat, ThreatFox's confidence and its tags, for
   example `ExampleBot (botnet_cc; confidence: 75; tags: c2 ExampleBot)`. `jq` is optional.
 - Alert emails link to the host, address or hash on the abuse.ch site.
@@ -447,7 +457,7 @@ If you upgraded from a version that used these feeds without a key, IOCMON turne
 
 A few hundred thousand addresses and domains, for advanced users. The lists are less selective than the others and hold many older
 addresses at shared hosts and cloud providers, so expect more false positives; turning it on asks you to confirm this. Create a free
-Community account and token at tip.qfeeds.com, turn on item (9), then enter the token at item (10). The lists refresh once a day and
+Community account and token at tip.qfeeds.com, turn on item (10), then enter the token at item (11). The lists refresh once a day and
 need the USB drive. Alerts read `qfeeds` with `osint-ip` or `osint-domain`.
 
 #### Stamus newly registered domains
@@ -456,13 +466,13 @@ Phishing often uses a domain registered only days earlier. This feed gives DNS w
 days that look like known brands. It is off by default, and needs DNS watch and the USB drive.
 
 1. Request a free key from Stamus Networks. It lasts a year and can be renewed.
-2. Turn on item (12), then enter the key at item (13): just the key, not the whole download address.
+2. Turn on item (13), then enter the key at item (14): just the key, not the whole download address.
 3. The first download comes with the next feed refresh; press `f` on the main screen to get it now.
 
 - **A match is a warning sign, not proof.** Some ordinary new sites are listed too. A match on the domain, or anything below it, is a
   Warning: at the *Critical Only* level it is logged and appears in the daily summary, but raises no banner or email. If you know the
   site, mark it Allowed.
-- **Also check entropy list (15)**, off by default: over a million domains from the last 14 days with long or random-looking names. Most
+- **Also check entropy list (16)**, off by default: over a million domains from the last 14 days with long or random-looking names. Most
   are ordinary, so a match is only Info and stays out of the daily summary. When one device looks up 5 or more within 10 minutes,
   IOCMON raises one Warning, because malware that makes up domain names behaves that way. The list is a download of about 12 MB and
   takes about 40 MB on the USB drive.
@@ -475,15 +485,15 @@ score (0 to 100%), how many reports from how many people, the most common report
 whether it is a Tor exit or whitelisted. This covers connection matches, DNS alerts and brute-force logins. It never stops an alert, but
 a high score can raise a DNS match to Critical, and a whitelisted address lowers one to Info (see [Severity](#severity)).
 
-Create a free account and API key at abuseipdb.com, turn on item (16), then enter the key at item (17). The free plan allows 1,000
+Create a free account and API key at abuseipdb.com, turn on item (17), then enter the key at item (18). The free plan allows 1,000
 lookups a day.
 
 | Item | Setting |
 |---|---|
-| (18) Cache lifetime | How many hours a result is reused for the same address |
-| (19) Report age window | How many days of reports each lookup covers |
-| (20) Daily lookup ceiling | Keep this below your plan's limit |
-| (21) Max lookups per scan cycle | The most lookups in a single check |
+| (19) Cache lifetime | How many hours a result is reused for the same address |
+| (20) Report age window | How many days of reports each lookup covers |
+| (21) Daily lookup ceiling | Keep this below your plan's limit |
+| (22) Max lookups per scan cycle | The most lookups in a single check |
 
 - **Where it appears:** the top of the main screen, the Reputation log (`u`), the detection log, the banner, alert emails and the web page.
 - **DNS alerts:** AbuseIPDB only knows addresses, so IOCMON uses the address your DNS server already answered with. It never looks up a
