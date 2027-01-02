@@ -1,4 +1,4 @@
-v2.5.5    - (TBA)
+v2.5.5    - (January 2, 2027)
           - PATCH: A file that matches known malware is now always reported. Before, when a new program
             turned up that was on a malware list, you only got the "new executable" alert. In Quiet Mode,
             the malware email that should be sent right away never went out.
