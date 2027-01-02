@@ -1,4 +1,4 @@
-v2.5.4    - (TBA)
+v2.5.5    - (TBA)
           - PATCH: A file that matches known malware is now always reported. Before, when a new program
             turned up that was on a malware list, you only got the "new executable" alert. In Quiet Mode,
             the malware email that should be sent right away never went out.
@@ -11,6 +11,14 @@ v2.5.4    - (TBA)
             list under Configuration Menu 10.2, item 3 for endings like these.
           - PATCH: The DNS tunneling check now counts lookups per site for these shared endings, which
             means fewer false alerts.
+          - PATCH: Fixed URLhaus downloads failing with "HTTP 429: Daily download volume for this file
+            reached". abuse.ch now allows about 4 full downloads a day per account, and IOCMON was asking
+            for 6. URLhaus now downloads every 8 hours, while your other feeds keep their own schedule.
+            Added "URLhaus refresh (hours)" under Configuration Menu 2, item 6. The default is 8 and the 
+            minimum is 6. The limit is shared by every router using the same abuse.ch account, so if
+            you have two, set both to 12. If the daily limit is still reached, IOCMON logs one warning,
+            keeps using your current URLhaus list, and waits for the limit to reset at 00:00 UTC before
+            trying again.
 
 v2.5.2    - (December 31, 2026)
           - MINOR: Added Stamus New Registered Domains, an optional feed under Configuration Menu 2, items
